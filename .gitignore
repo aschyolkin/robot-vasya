@@ -5,6 +5,12 @@
 /.codex/
 /.agents/
 /.claude/settings.local.json
+/AGENTS.md
+/AGENTS.md.bak-*
+/CLAUDE.md
+/CLAUDE.md.bak-*
+/codex-network.sh
+/skills/
 /server/bench/.local-asr/
 __pycache__/
 .pytest_cache/
