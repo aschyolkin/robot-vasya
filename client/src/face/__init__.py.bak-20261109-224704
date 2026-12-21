@@ -1,5 +1,0 @@
-"""Интеграция готового лица (jarvis-face) с голосовым контроллером."""
-
-from .adapter import FaceAdapter, FaceSnapshot, resolve_face_emotion
-
-__all__ = ["FaceAdapter", "FaceSnapshot", "resolve_face_emotion"]

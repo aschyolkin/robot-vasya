@@ -11,6 +11,9 @@
 /CLAUDE.md.bak-*
 /codex-network.sh
 /skills/
+/PLAN.md
+*.bak-*
+/docs/optimization/resume-*.md
 /server/bench/.local-asr/
 __pycache__/
 .pytest_cache/

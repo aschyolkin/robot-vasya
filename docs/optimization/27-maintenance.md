@@ -8,7 +8,7 @@
 
 ## Где работать
 
-- [`PLAN.md`](../../PLAN.md)
+- [План оптимизаций](README.md)
 - [`server/README.md`](../../server/README.md)
 - [`client/README.md`](../../client/README.md)
 - [`protocol/README.md`](../../protocol/README.md)
