@@ -1,0 +1,262 @@
+# Сервер «Васи» — этап server/01 (FastAPI core)
+
+Принимает приставку по поднабору XiaoZhi WebSocket v1 (`../protocol/`, сверка — `../protocol/UPSTREAM.md`),
+ведёт сессии и конвейер **ASR → LLM → TTS**. Сейчас все три провайдера — **заглушки** (`providers/mock.py`):
+настоящие появятся на этапах server/02 (STT), 03 (TTS), 05 (DeepSeek). Работает приложением **«vasya» на
+TrueNAS** `10.110.111.2` (см. «Деплой на TrueNAS»); на ПК — для разработки и тестов.
+
+## Запуск
+
+```bash
+cd ~/robot
+python3 -m venv .venv && .venv/bin/pip install -r server/requirements.txt   # + системный libopus0
+VASYA_AUTH_TOKEN=<токен> .venv/bin/python -m server.api.main --host 127.0.0.1 --port 8000
+# проверка: сценарий за приставку
+.venv/bin/python -m protocol.simulator client ws://127.0.0.1:8000/xiaozhi/v1/ \
+    tests/fixtures/protocol/scenarios/full_cycle.json --token <токен>
+```
+
+По умолчанию слушает только `127.0.0.1`. Наружу (в домашнюю сеть) — `--host 0.0.0.0` за файрволом;
+в интернет не открывать. Настройки — переменные окружения `VASYA_*` (`.env.example`); без
+`VASYA_AUTH_TOKEN` сервер не примет ни одно устройство (`/health/ready` = 503).
+
+## Деплой на TrueNAS (этап server/08, начат 2026-11-10)
+
+Сервер — **TrueNAS SCALE 25.10** `10.110.111.2` (Ryzen 7 5825U, 8 ядер/16 потоков, 32 ГБ RAM, встроенная Radeon
+Vega). Работает как **Custom App «vasya»** — так же, как остальные свои приложения NAS (`aiarr`, `ai-shepni`):
+образ собирается прямо на NAS из исходников, compose хранит TrueNAS.
+
+| | |
+|---|---|
+| Адрес для приставки | `ws://10.110.111.2:30766/xiaozhi/v1/` (порт открыт только на LAN-адресе NAS; в интернет не пробрасывать) |
+| Образ | `vasya-server:<хеш исходников>`, база `python:3.12.15-slim-trixie` + `libopus0`, ~40 МБ RSS |
+| Исходники на NAS | `/mnt/data/apps/vasya/src` (перезаписывается деплоем) |
+| Секреты | `/mnt/data/apps/vasya/secrets/vasya.env` (root 0600): `VASYA_AUTH_TOKEN`, позже DeepSeek/n8n. В compose секретов нет — конфиг приложения виден в UI и API TrueNAS |
+| Контейнер | uid 3000, корень read-only, `cap_drop: ALL`, `no-new-privileges`, 2 CPU, 512 МБ, 128 pids, healthcheck `/health/ready`, журнал 3×10 МБ |
+| Файлы | `deploy/Dockerfile`, `deploy/compose.yaml` (тег `@TAG@` подставляет скрипт), `deploy/deploy.sh` |
+
+```bash
+# пароль truenas_admin — в файле 0600 (не в аргументах: их видно в ps)
+export NAS_PASSWORD_FILE=~/.config/vasya/nas.pw
+server/deploy/deploy.sh --init-secrets < device.token   # первый раз или смена токена (старый -> .bak-*)
+server/deploy/deploy.sh                                  # rsync -> docker build на NAS -> обновить приложение -> health
+```
+
+Скрипт кладёт на NAS только `protocol/*.py`, `server/**.py`, `requirements.txt` и `Dockerfile` (без тестов,
+`.env` и бэкапов). Тег образа — хеш исходников: если ничего не менялось, сборка пропускается. Приложение
+создаётся или обновляется через REST API TrueNAS. Откат: в compose приложения (UI → Apps → vasya → Edit)
+вернуть прежний тег; старые образы остаются на NAS.
+
+Пока провайдеры mock, а `VASYA_MOCK_ASR_TEXTS` в compose — фразы для проверки без микрофона: убрать вместе с mock ASR.
+Остальное из ТЗ server/08 — ASR/TTS-сервисы, PostgreSQL, бэкап — по мере этапов. Что есть в каталоге TrueNAS:
+`wyoming-piper` (TTS Piper), `postgres`, `ollama`, `localai`. Отдельного приложения Whisper там нет.
+**n8n** уже стоит на NAS приложением из каталога (`n8n` 2.47.2, community train, UI `http://10.110.111.2:30109`,
+свои Postgres и Redis). Для server/07 используем его, свой не ставим.
+
+## Диалог (DeepSeek, этап server/05)
+
+`providers/deepseek.py` — Chat Completions через httpx (сверено с api-docs.deepseek.com 2026-11-10).
+Модель `deepseek-flash` (V4.1 Flash), `reasoning_effort=none` — ответ за 1–1,7 с; модель и ключ только из окружения
+(`DEEPSEEK_MODEL`, `DEEPSEEK_API_KEY` — в `/mnt/data/apps/vasya/secrets/vasya.env`).
+
+- Системный промпт — `prompts/vasya_system.md`: характер Васи, короткая речь, формат ответа JSON
+  `{"emotion", "sentences"}` (`response_format: json_object`), правила инструментов.
+- Инструменты — function calling из реестра; DeepSeek сам вызывает `device_*` через MCP приставки.
+  Свободный текст никогда не разбирается как команда.
+- Сарказм голосом: модель ставит `[пауза]`, `{+слово}` (выше/медленнее), `{-слова}` (ниже/медленнее),
+  `{>слова}` (быстро) — `services/speech_markup.py` → сегменты → SSML собирает TTS-сервис по белому списку.
+  Субтитры и история — без разметки.
+- Контекст: последние `VASYA_LLM_HISTORY_TURNS` (5 обменов = 10 сообщений), не больше `VASYA_LLM_HISTORY_CHARS`
+  (4000) символов. Сохранение в БД — см. «История и память».
+- Ошибки: одна повторная попытка на 429/5xx/таймаут; 400/401/402/403/422 — сразу alert; в лог — только код.
+- Расход: `/api/v1/status` → `llm_usage` (запросы, токены, попадания в кэш). ~1200 токенов на запрос, ~80 % из кэша.
+
+## Голос (TTS, этап server/03)
+
+Голос выбран на слух (`bench/`): **Silero v5_6_ru, eugene, SSML `pitch="low"`, затем rubberband +5 полутонов
+со сдвигом тембра**. Цепочка: ответ LLM → `services/text_norm.py` (цифры, время, даты, единицы, латиница → слова) →
+`services/tts_lexicon.py` (поправки произношения Silero) → HTTP к контейнеру `tts` (`tts_service/app.py`) →
+PCM 24 кГц → Opus.
+
+| | |
+|---|---|
+| Сервис | `tts_service/app.py`, образ `deploy/Dockerfile.tts` (torch 2.14.1 CPU, rubberband-cli); `POST /v1/synthesize {"text"}` → `audio/L16`, `X-Sample-Rate: 24000`; один синтез за раз, до 600 символов |
+| Настройки | `VASYA_TTS_SPEAKER`, `VASYA_TTS_SSML_PITCH`, `VASYA_TTS_SEMITONES`, `VASYA_TTS_FORMANT` (compose) |
+| API | `VASYA_TTS_PROVIDER=silero`, `VASYA_TTS_URL=http://tts:8001` (фиксированный внутренний адрес) |
+| Ресурсы | ~630 МБ RSS, 4 ядра; ~0,1–0,25 с на предложение; старт с пробным синтезом ~5 с |
+| Модель | `/mnt/data/apps/vasya/models/silero/v5_6_ru.pt` (sha256 в `deploy.sh`), лицензия CC BY-NC-SA 4.0 — только некоммерческое использование |
+
+Новый огрех произношения — добавить правило или слово в `services/tts_lexicon.py` (подбор вариантов — `bench/fix_lab.py`).
+
+## История и память (этап server/09)
+
+PostgreSQL 18 — каталожное приложение TrueNAS **«vasya-db»** (postgres 1.5.47, база/пользователь `vasya`, данные —
+ix_volume, 2 CPU / 1 ГБ, **порт не публикуется**). `api` подключён к его сети `ix-vasya-db_default`; DSN —
+`VASYA_DB_DSN` в секретах (`deploy.sh --init-secrets` с `DB_PASSWORD_FILE`, пароль на ПК — `~/.config/vasya/db.pw`).
+В коде история и память по умолчанию выключены; **на NAS (`compose.yaml`) включены по решению пользователя 2026-11-10**.
+Без DSN — хранилище в памяти процесса. БД недоступна — диалог работает, запись пропускается, `/health/ready` → 503.
+
+| Таблица | Что | Срок |
+|---|---|---|
+| `devices`, `sessions` | Device-Id/Client-Id, время подключения | сессии — `max(история, аудит)` |
+| `messages` | реплики user/assistant (текст без разметки; вызванные инструменты — именами в `meta`) — **только при `VASYA_HISTORY_ENABLED=true`** | `VASYA_HISTORY_RETENTION_DAYS` (7) |
+| `memories` | долговременная память: текст, категория, дата, источник, сессия | до удаления |
+| `tool_calls` | аудит каждого вызова по request_id: инструмент, статус, код ошибки, время, **имена** аргументов | `VASYA_AUDIT_RETENTION_DAYS` (30) |
+
+- Аудио в БД нет (поля — только текст; PCM живёт в памяти до ASR). Ключи/DSN в БД и логи не пишутся.
+- Секреты в речи (`services/secrets_filter.py`): реплика со словами «пароль», «пин-код», «код из смс», «номер карты»…
+  сохраняется как «[реплика скрыта…]»; ключи, токены, номера карт (Луна) → `***`. Это эвристика, поэтому история
+  по умолчанию выключена.
+- История включена — после переподключения в контекст возвращаются до `VASYA_HISTORY_RESTORE_MESSAGES` (10)
+  сообщений не старше `VASYA_HISTORY_RESTORE_MAX_AGE_H` (12 ч). Чужое устройство их не видит.
+- **Память** (`VASYA_MEMORY_ENABLED=true`, по умолчанию выкл.): инструменты `memory_save` (только по просьбе
+  «запомни…»; сервер спрашивает «Запомнить: «…»?» и сохраняет после «да»; секреты отклоняются до вопроса),
+  `memory_list`, `memory_forget` (по номеру, словам или всё — всегда с подтверждением, в вопросе перечислено, что
+  удаляется). До 30 записей устройства передаются DeepSeek отдельным system-сообщением.
+- Очистка по срокам — при старте и раз в час. Схема — миграции в `storage/pg.py` (`schema_version`, advisory lock).
+
+## Эндпоинты
+
+| | |
+|---|---|
+| `GET /health/live` | процесс жив |
+| `GET /health/ready` | готовность провайдеров, libopus, наличие токена; 503 при деградации. Без секретов и путей |
+| `GET /api/v1/status` | `Authorization: Bearer`; версия, аптайм, провайдеры, сессии (состояние, счётчики — без Device-Id), хранилище |
+| `GET /api/v1/memories` | Bearer; вся долговременная память (просмотр) |
+| `DELETE /api/v1/memories/{id}` | Bearer; удалить запись |
+| `DELETE /api/v1/history` | Bearer; стереть всю сохранённую историю диалогов |
+| `WS /xiaozhi/v1/` | устройство |
+
+## Протокол на стороне сервера
+
+1. **До accept** — заголовки: `Authorization: Bearer <VASYA_AUTH_TOKEN>` (сравнение за постоянное время),
+   `Protocol-Version: 1`, `Device-Id`/`Client-Id` (`[A-Za-z0-9._:-]{1,64}`). Отказ — HTTP 401/400/503.
+2. Первый кадр за `VASYA_HELLO_TIMEOUT_S` (10 с) — client hello: `transport=websocket`, `opus`, **16 кГц mono**,
+   кадр 20/40/60 мс. Иначе закрытие `1002` / `4001` (таймаут). Binary до hello — `1002`.
+3. Server hello: `session_id`, downlink `opus 24 кГц mono`, кадр как у клиента.
+4. Дальше: `listen start` (IDLE → LISTENING) → Opus-кадры → `listen stop` → конвейер:
+   `stt` → `llm {emotion}` → `tts start` → (`tts sentence_start` + Opus 24 кГц в реальном темпе)× → `tts stop`.
+   `abort` отменяет конвейер, аудио прекращается, шлётся `tts stop` (как upstream).
+5. Сбой/таймаут провайдера: `alert` (status, message, emotion) + `tts start`/`tts stop`, чтобы клиент
+   вышел из THINKING; сессия и API остаются живы.
+
+Сообщения с чужим `session_id`, неизвестные типы (`system`, `notify`), битый JSON — warning и игнор.
+
+## Инструменты и MCP (этап server/06)
+
+**Device MCP.** Если client hello содержит `features.mcp=true`, сразу после server hello сервер шлёт
+`initialize` и `tools/list` (JSON-RPC 2.0 внутри `{"type":"mcp","payload":…}`, как upstream). Инструменты
+устройства принимаются **только из белого списка** `protocol.mcp.DEVICE_TOOLS`; описания и схемы для LLM берутся
+из нашего списка, не из ответа устройства (текст устройства в промпт не попадает). Ответы сверяются по `id`
+(чужой — warning, запрос дождётся таймаута `VASYA_MCP_TIMEOUT_S`=5 с), `result`/`error` проверяются, текст
+результата ≤ 1000 символов. Запросы и уведомления от устройства игнорируются.
+
+**Tool Registry** (`tools/registry.py`). Инструмент = заранее написанный обработчик + JSON Schema + политика:
+`read_only`, `requires_confirmation`, `idempotent`, `timeout_s`, `audit_category`, `hidden`. Правила:
+
+- LLM получает только видимые схемы (формат function calling `{"type":"function",…}`); `hidden` и недоступные
+  в этой сессии (например, инструменты приставки без MCP) не видны и не вызываются.
+- Имена для LLM — `^[a-zA-Z0-9_-]{1,64}$`: точки function calling не допускает, поэтому
+  `self.audio_speaker.set_volume` → `device_audio_speaker_set_volume`.
+- Аргументы проверяются по схеме до обработчика (типы, диапазоны, enum, длина строк, лишние ключи запрещены).
+  Вызов только по имени из реестра — никаких eval/exec/импорта по строке/shell/URL от LLM.
+- Ошибки нормализуются: `unknown_tool`, `invalid_arguments`, `timeout`, `tool_error`, `device_unavailable`,
+  `device_error`; текст исключения обработчика наружу не уходит. Вывод обрезается, токен сервера вымарывается.
+- Аудит на каждый вызов: `request_id` (`<session>/<номер запроса>`), call id, инструмент, категория, статус, код
+  ошибки, длительность, **имена** аргументов (значения не пишем — там может быть речь пользователя). Лог
+  `vasya.audit` + последние 20 записей в `/api/v1/status`.
+- **Подтверждение**: инструмент с `requires_confirmation` сначала не выполняется — Вася спрашивает
+  «…? Скажи «да» или «нет»». Ожидающее действие привязано к хешу (сессия + инструмент + аргументы), живёт 30 с,
+  одноразовое. «Да»/«нет» распознаёт код по словам пользователя (`yes_or_no`), **не LLM**; другая реплика —
+  ожидание забыто. Неидемпотентное действие без подтверждения реестр зарегистрировать не даст.
+
+Цикл в `DialogController`: LLM (с `tools`) → вызовы (`EXECUTING_TOOL`, ≤ 4 за шаг) → LLM с результатами… не
+больше `VASYA_MAX_TOOL_ROUNDS`=3 шагов, затем ответ без инструментов.
+
+| Инструмент для LLM | Что | Политика |
+|---|---|---|
+| `get_time` | дата, время, день недели (`VASYA_TIMEZONE`) | чтение |
+| `get_server_status` | версия, аптайм, число сессий, провайдеры | чтение |
+| `get_assistant_status` | состояние диалога, доступные инструменты приставки | чтение |
+| `device_get_device_status` | громкость, яркость, сеть, температура, состояние (MCP) | чтение |
+| `device_audio_speaker_set_volume` | громкость 0–100 (MCP) | изменение, идемпотентно, **без подтверждения** |
+| `device_screen_set_brightness` | яркость 0–100 (MCP) | изменение, идемпотентно, **без подтверждения** |
+
+Громкость/яркость — обратимые и безопасные при повторе, поэтому без подтверждения (как upstream XiaoZhi); это
+сознательное отступление от буквы ТЗ («любые побочные эффекты — с подтверждением»). Механизм подтверждения
+готов и проверен тестами — для `send_notification` и интеграций n8n (этап server/07). `home_assistant_get_state`
+и `send_notification` из примеров ТЗ не зарегистрированы: интеграций ещё нет.
+
+Mock LLM (`providers/mock.py`) выбирает инструмент по словам («потише», «темнее», «как ты себя чувствуешь»,
+«который час»…), чтобы проверить цепочку до DeepSeek (server/05). `VASYA_MOCK_ASR_TEXTS` — фразы mock ASR по кругу.
+
+## Состояния (только `DialogController` меняет)
+
+`IDLE → LISTENING → TRANSCRIBING → THINKING (⇄ EXECUTING_TOOL) → SYNTHESIZING → SPEAKING → IDLE`;
+`ERROR` — кратко при сбое провайдера, затем `IDLE`; `DISCONNECTED` — конечное. Таблица — `core/state_machine.py`.
+
+## Ресурсы и лимиты (backpressure)
+
+| Лимит | Значение | При нарушении |
+|---|---|---|
+| text frame | 64 КБ (`ws_max_size` uvicorn + проверка) | закрытие `1009` |
+| Opus-пакет | 4000 байт | `1008` |
+| частота uplink-кадров | token bucket: 60/с, пачка 60 | `1008` «audio frame rate limit» |
+| битые Opus-пакеты подряд | 20 | `1007` |
+| длина фразы | 30 с PCM | приём завершается, фраза идёт в ASR |
+| конвейеров на сессию | 1 | `listen start` вне IDLE игнорируется |
+| сессий на устройство | 1 | новое подключение вытесняет старое (`4002`) |
+| вызов провайдера | 30 с | alert |
+
+Uplink вне LISTENING отбрасывается (как upstream). PCM фразы удаляется сразу после передачи в ASR; аудио и
+тексты пользователя в лог не пишутся (только длины/счётчики). Ping WebSocket — uvicorn, каждые 30 с.
+
+## Структура
+
+| Путь | Что |
+|---|---|
+| `api/main.py` | `create_app()`, health/status, запуск uvicorn |
+| `api/websocket.py` | WS-эндпоинт: заголовки, hello, цикл кадров, очистка |
+| `core/config.py` | `Settings` из `VASYA_*` |
+| `core/state_machine.py` | `ServerState`, `next_state()` |
+| `core/dialog_controller.py` | сессия: сообщения, аудио, конвейер, отмена |
+| `core/session_manager.py` | одна сессия на устройство, вытеснение |
+| `protocol/xiaozhi_v1.py` | проверка заголовков и hello, коды закрытия |
+| `protocol/opus.py` | реэкспорт общего `../protocol/opus.py` (libopus через ctypes, одна реализация с клиентом) |
+| `services/providers.py` | интерфейсы ASR/LLM/TTS, список эмоций лица |
+| `providers/mock.py` | заглушки (ответы как в `full_cycle.json`; инструменты по ключевым словам), режимы задержки/отказа |
+| `tools/registry.py` | Tool Registry: схемы, проверка аргументов, политика, подтверждения, аудит |
+| `tools/builtin.py` | встроенные инструменты: время, статусы, прокси к MCP приставки |
+| `mcp/device_client.py` | MCP-клиент к приставке: initialize, tools/list, tools/call, сверка id, таймауты |
+| `storage/` | хранилище server/09: `base.py` (интерфейс, записи), `memory.py` (RAM), `pg.py` (asyncpg, миграции) |
+| `tools/memory_tools.py` | `memory_save` / `memory_list` / `memory_forget` |
+| `services/secrets_filter.py` | поиск и вымарывание секретов перед записью |
+
+Отложено до своих этапов (не заглушками в коде): VAD/auto-режим (04), ресемплинг TTS (03), DeepSeek и httpx (05),
+n8n (07). `event_bus` не понадобился.
+
+## Тесты
+
+```bash
+cd ~/robot && .venv/bin/python -m unittest discover -s server/tests -t .
+# + те же тесты хранилища на настоящем PostgreSQL:
+docker run --rm -d --name vasya-pgtest -e POSTGRES_PASSWORD=t -p 127.0.0.1:55432:5432 postgres:18.6-trixie
+VASYA_TEST_PG_DSN=postgresql://postgres:t@127.0.0.1:55432/postgres .venv/bin/python -m unittest discover -s server/tests -t .
+```
+
+server/09 (`test_memory.py`, 26): фильтр секретов; дубликаты памяти; контракт хранилища на RAM и PostgreSQL (лимит/порядок/изоляция
+истории, роли и запрет bytes, retention сообщений/аудита/сессий, удаление истории, память list/delete и изоляция,
+миграции повторно, пароль DSN не в ошибке); диалог (история выключена — ничего не пишется; включена — вымарывание и
+восстановление только своему устройству; лимиты восстановления и символов; память только после «да», отказ по
+секрету без вопроса, удаление с подтверждением и изоляцией, инструменты скрыты при выключенной памяти, в хранилище
+нет bytes); приложение (аудит вызова в хранилище, API памяти/истории с токеном).
+
+49 тестов: автомат состояний; контроллер (порядок сообщений цикла, отмена, abort во время речи, сбой и таймаут
+каждого провайдера, пустое распознавание, битые сообщения, битый Opus, лимиты размера/частоты/длины, очистка при
+обрыве); API (рукопожатие, отказы 401/400/503, плохой hello, binary до hello, таймаут hello, изоляция и вытеснение
+сессий, API жив при отказе провайдера) и **e2e**: `protocol.simulator` против uvicorn проходит `full_cycle.json`.
+Инструменты (`test_tools.py`, 24): проверка аргументов; unknown/hidden/«os_system»; таймаут, сбой, обрезка и
+вымарывание секретов; аудит без значений; подтверждение (до него не выполняется, чужая сессия, одноразовость,
+другое действие, истечение); MCP initialize/list/call, белый список, чужой id, таймаут, MCP error, обрыв;
+диалог: громкость через MCP, статус и время, без MCP нет инструментов приставки, злонамеренные вызовы LLM,
+лимит шагов, таймаут приставки, диалог подтверждения «да»/«нет»/другая реплика.

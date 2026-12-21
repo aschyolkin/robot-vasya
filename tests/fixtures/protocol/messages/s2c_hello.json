@@ -1,0 +1,11 @@
+{
+  "type": "hello",
+  "transport": "websocket",
+  "session_id": "sess-0001",
+  "audio_params": {
+    "format": "opus",
+    "sample_rate": 24000,
+    "channels": 1,
+    "frame_duration": 60
+  }
+}

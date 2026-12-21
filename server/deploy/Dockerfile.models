@@ -1,0 +1,40 @@
+# Контекст - корень проекта, --build-arg ASR_PROVIDER=gigaam4 или openramble.
+FROM python:3.12.15-slim-trixie AS base
+RUN pip install --no-cache-dir fastapi==0.162.2 uvicorn==0.54.0 pydantic==2.14.3 numpy==2.5.4
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp OPENBLAS_NUM_THREADS=1
+USER 3000:3000
+EXPOSE 8002
+HEALTHCHECK --interval=10s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health/ready', timeout=3)"]
+CMD ["python", "-m", "server.asr_service.app", "--host", "0.0.0.0", "--port", "8002"]
+
+FROM python:3.12.15-slim-trixie AS tools
+RUN apt-get update && apt-get install -y --no-install-recommends git gcc libc6-dev
+WORKDIR /build
+
+ARG ASR_PROVIDER
+RUN mkdir -p /wheels /models && case "$ASR_PROVIDER" in \
+    gigaam4) pip wheel -w /wheels onnxruntime==1.32.0 numpy==2.5.4 \
+        git+https://github.com/istupakov/onnx-asr.git@f7539c312b4df86a9e629e0dccba5318f6271a6d ;; \
+    openramble) git init ore \
+        && git -C ore fetch --depth 1 https://github.com/mikwiseman/openramble.git a142f1ef486e35bdf5e5a9bce0383444392c13e2 \
+        && git -C ore checkout FETCH_HEAD \
+        && mkdir /models/openramble \
+        && gcc -std=c11 -O3 -ffp-contract=off -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -DORE_NO_METAL \
+           -fPIC -shared -pthread -I ore/engine/include ore/engine/src/*.c -lm -o /models/openramble/libore.so ;; \
+    *) exit 2 ;; esac
+COPY server/asr_service/ /build/
+WORKDIR /models
+RUN python /build/download.py "$ASR_PROVIDER"
+
+FROM base
+ARG ASR_PROVIDER
+ENV VASYA_ASR_PROVIDER=$ASR_PROVIDER
+USER root
+COPY --from=tools /wheels /wheels
+RUN if [ "$ASR_PROVIDER" = gigaam4 ]; then pip install --no-index --find-links=/wheels /wheels/onnx_asr-*.whl onnxruntime; fi
+USER 3000:3000
+COPY --from=tools /models /models
+COPY server/__init__.py server/
+COPY server/asr_service/*.py server/asr_service/

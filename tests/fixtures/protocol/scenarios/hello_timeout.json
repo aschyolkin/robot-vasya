@@ -1,0 +1,32 @@
+{
+  "name": "hello_timeout",
+  "description": "Сервер не ответил hello за 10 с -> OFFLINE",
+  "initial_state": "CONNECTING",
+  "mode": "manual",
+  "steps": [
+    {
+      "client": {
+        "type": "hello",
+        "version": 1,
+        "features": {
+          "mcp": true,
+          "aec": false
+        },
+        "transport": "websocket",
+        "audio_params": {
+          "format": "opus",
+          "sample_rate": 16000,
+          "channels": 1,
+          "frame_duration": 60
+        }
+      },
+      "state": "CONNECTING"
+    },
+    {
+      "delay": 10.0,
+      "event": "disconnected",
+      "state": "OFFLINE",
+      "note": "таймаут server hello"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+FROM python:3.12.15-slim-trixie
+RUN pip install --no-cache-dir --no-compile numpy==2.2.6 opencv-python-headless==4.12.0.88 websockets==15.0.1
+WORKDIR /app
+COPY vision_service /app/vision_service
+COPY models /models
+ENV PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OPENCV_IO_MAX_IMAGE_PIXELS=307200 OPENCV_IO_MAX_IMAGE_WIDTH=640 OPENCV_IO_MAX_IMAGE_HEIGHT=480
+USER 3000:3000
+CMD ["python", "-m", "vision_service.app"]

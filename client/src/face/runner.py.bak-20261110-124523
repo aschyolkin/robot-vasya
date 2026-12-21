@@ -1,0 +1,266 @@
+"""Главный графический цикл: забирает снимок из FaceAdapter и рисует готовое лицо.
+
+Только этот модуль знает о pygame и о классе RobotFace.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from typing import Callable
+
+import pygame
+
+from core.states import AssistantState
+
+from .adapter import FaceAdapter, FaceSnapshot, resolve_caption, resolve_face_emotion
+from .robot import LOGICAL_SIZE, RobotFace
+
+log = logging.getLogger(__name__)
+
+CAPTION_BG = (0, 0, 0, 170)
+CAPTION_FG = (220, 250, 252)
+CAPTION_MAX_LINES = 3
+
+
+def kms_mode_from_env() -> tuple[int, int] | None:
+    """VASYA_KMS_MODE: "ШxВ" или пусто/"native" — родной режим монитора (самая чёткая картинка;
+    1920x1080 на S905 — 30 FPS). Рисуем всегда в разрешении режима, без программного растяжения."""
+    raw = os.environ.get("VASYA_KMS_MODE", "").strip().lower()
+    try:
+        w, h = (int(v) for v in raw.split("x"))
+        return w, h
+    except ValueError:
+        return None
+
+
+def read_rss_mb() -> float | None:
+    try:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024
+    except OSError:
+        pass
+    return None
+
+
+def wrap_text(text: str, font: "pygame.font.Font", max_width: int,
+              max_lines: int = CAPTION_MAX_LINES) -> list[str]:
+    lines: list[str] = []
+    current = ""
+    for word in text.split():
+        candidate = f"{current} {word}".strip()
+        if font.size(candidate)[0] <= max_width or not current:
+            current = candidate
+        else:
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        last = lines[-1]
+        while last and font.size(last + "…")[0] > max_width:
+            last = last[:-1]
+        lines[-1] = last.rstrip() + "…"
+    return lines
+
+
+def resolve_display(display: str, windowed: bool) -> str:
+    """auto: окно/X11/Wayland — SDL; голая консоль Linux с /dev/dri/card0 — свой KMS-вывод.
+
+    На S905 (meson + lima) кадры SDL KMSDRM через EGL/GBM не видны на HDMI — см. face/kms.py.
+    """
+    if display not in ("auto", "kms", "sdl"):
+        raise ValueError(f"display: auto|kms|sdl, получено {display!r}")
+    if display != "auto":
+        return display
+    if windowed or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return "sdl"
+    if os.environ.get("SDL_VIDEODRIVER") not in (None, "", "kmsdrm"):
+        return "sdl"  # явно выбран другой драйвер SDL (dummy в тестах и т.п.)
+    return "kms" if os.path.exists("/dev/dri/card0") else "sdl"
+
+
+class FaceRunner:
+    def __init__(self, adapter: FaceAdapter, *, fps: int = 30, windowed: bool = False,
+                 size: tuple[int, int] = (1280, 720), stats_interval: float = 0.0,
+                 max_frames: int | None = None,
+                 on_frame: Callable[[int], None] | None = None,
+                 display: str = "auto", status=None, server_tracking: bool = False,
+                 on_key: Callable[[str], None] | None = None) -> None:
+        self.adapter = adapter
+        self.on_key = on_key  # имя клавиши pygame ("space"…) — только при выводе через SDL
+        self.status = status  # statusbar.StatusModel или None — без статусной строки
+        self.server_tracking = server_tracking
+        self._status_bar = None
+        self.display = resolve_display(display, windowed)
+        self._kms = None  # face.kms.KmsDisplay при display == "kms"
+        self._kms_out: pygame.Surface | None = None
+        self.fps = max(5, fps)
+        self.windowed = windowed
+        self.size = size
+        self.stats_interval = stats_interval
+        self.max_frames = max_frames
+        self.on_frame = on_frame
+        self._applied_emotion: str | None = None
+        self._caption_key: tuple[str | None, tuple[int, int]] | None = None
+        self._caption_surface: pygame.Surface | None = None
+
+    def _open_screen(self) -> pygame.Surface:
+        if self.display == "kms":
+            return self._open_kms()
+        pygame.display.init()
+        pygame.font.init()
+        pygame.display.set_caption("Вася")
+        if self.windowed:
+            return pygame.display.set_mode(self.size, pygame.RESIZABLE)
+        # Рисуем в логическом 1280x720, растягивает GPU (SDL renderer). Программный
+        # smoothscale до 1920x1080 на S905 стоит ~100 мс/кадр (9 FPS), SCALED — ~1 мс.
+        try:
+            screen = pygame.display.set_mode(LOGICAL_SIZE, pygame.FULLSCREEN | pygame.SCALED)
+        except pygame.error as exc:
+            log.warning("SCALED недоступен (%s), программное масштабирование", exc)
+            screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        pygame.mouse.set_visible(False)
+        return screen
+
+    def _open_kms(self) -> pygame.Surface:
+        # pygame без видеовывода: рисуем в память, показываем через DRM dumb buffers.
+        os.environ["SDL_VIDEODRIVER"] = "dummy"
+        pygame.display.init()
+        pygame.font.init()
+        pygame.display.set_mode((1, 1))
+        from .kms import KmsDisplay
+        self._kms = KmsDisplay(kms_mode_from_env())
+        # Рисуем сразу в разрешении режима: лицо и строка сами подстраиваются под размер, а
+        # программное растяжение 1280x720 -> 1920x1080 давало мыльную/рваную картинку.
+        self._kms_out = pygame.Surface(self._kms.size, 0, 32)
+        return self._kms_out
+
+    def _present(self) -> None:
+        if self._kms is None:
+            pygame.display.flip()
+            return
+        self._kms.present(self._kms_out)
+
+    def _bar(self):
+        if self._status_bar is None:
+            from statusbar.render import StatusBar
+            self._status_bar = StatusBar()
+        return self._status_bar
+
+    def _face_area(self, screen: pygame.Surface) -> pygame.Surface:
+        """Лицо — под статусной строкой: рендерер сам впишет 16:9 в эту область (≈95 %)."""
+        if self.status is None:
+            return screen
+        bar_h = self._bar().height(screen.get_height())
+        return screen.subsurface((0, bar_h, screen.get_width(), screen.get_height() - bar_h))
+
+    def _draw_status(self, screen: pygame.Surface, snap: FaceSnapshot) -> None:
+        if self.status is None:
+            return
+        from statusbar.render import build_content
+        bar = self._bar()
+        # полоса над лицом рендерером не перерисовывается — очищаем, иначе полупрозрачный фон копится
+        screen.fill((0, 0, 0), (0, 0, screen.get_width(), bar.height(screen.get_height())))
+        system, rtt = self.status.snapshot()
+        bar.draw(screen, build_content(system, rtt, snap.state, self.server_tracking,
+                                                    time.localtime()))
+
+    def _apply(self, face: RobotFace, snap: FaceSnapshot, now: float) -> None:
+        name = resolve_face_emotion(snap, now)
+        if name != self._applied_emotion:
+            face.set_emotion(name)
+            self._applied_emotion = name
+        if snap.state is AssistantState.SPEAKING:
+            face.set_mouth_level(snap.mouth_level)
+        if snap.state is AssistantState.LISTENING:
+            face.set_listening_level(max(0.25, snap.mouth_level))
+        if snap.blink:
+            face.blink()
+
+    def _draw_caption(self, screen: pygame.Surface, caption: str | None) -> None:
+        key = (caption, screen.get_size())
+        if key != self._caption_key:
+            self._caption_key = key
+            self._caption_surface = self._render_caption(screen.get_size(), caption)
+        if self._caption_surface is not None:
+            sw, sh = screen.get_size()
+            surf = self._caption_surface
+            screen.blit(surf, ((sw - surf.get_width()) // 2, sh - surf.get_height() - sh // 30))
+
+    @staticmethod
+    def _render_caption(screen_size: tuple[int, int], caption: str | None) -> pygame.Surface | None:
+        if not caption:
+            return None
+        sw, sh = screen_size
+        font = pygame.font.Font(None, max(18, sh // 18))
+        max_width = int(sw * 0.86)
+        lines = wrap_text(caption, font, max_width)
+        rendered = [font.render(line, True, CAPTION_FG) for line in lines]
+        pad = max(6, sh // 90)
+        width = max(r.get_width() for r in rendered) + pad * 4
+        height = sum(r.get_height() for r in rendered) + pad * 2
+        surf = pygame.Surface((width, height), pygame.SRCALPHA)
+        pygame.draw.rect(surf, CAPTION_BG, surf.get_rect(), border_radius=pad * 2)
+        y = pad
+        for r in rendered:
+            surf.blit(r, ((width - r.get_width()) // 2, y))
+            y += r.get_height()
+        return surf
+
+    def run(self) -> int:
+        screen = self._open_screen()
+        clock = pygame.time.Clock()
+        face = RobotFace(self._face_area(screen))
+        frames = 0
+        stats_started = time.monotonic()
+        stats_frames = 0
+        worst_dt = 0.0
+        log.info("Лицо запущено: экран %sx%s, вывод %s, цель %d FPS", *screen.get_size(),
+                 "KMS" if self._kms else pygame.display.get_driver(), self.fps)
+        try:
+            while True:
+                dt = min(clock.tick(self.fps) / 1000.0, 0.1)
+                for event in pygame.event.get():
+                    if event.type == pygame.QUIT or (
+                            event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
+                        self.adapter.close()
+                    elif event.type == pygame.KEYDOWN and self.on_key is not None:
+                        self.on_key(pygame.key.name(event.key))
+                    elif event.type == pygame.VIDEORESIZE and self.windowed:
+                        screen = pygame.display.get_surface()
+                        face.screen = self._face_area(screen)
+                snap = self.adapter.snapshot()
+                if snap.closed:
+                    break
+                now = time.monotonic()
+                self._apply(face, snap, now)
+                face.draw(dt)
+                self._draw_caption(screen, resolve_caption(snap))
+                self._draw_status(screen, snap)
+                self._present()
+
+                frames += 1
+                stats_frames += 1
+                worst_dt = max(worst_dt, clock.get_rawtime() / 1000.0)
+                if self.on_frame:
+                    self.on_frame(frames)
+                if self.stats_interval and now - stats_started >= self.stats_interval:
+                    rss = read_rss_mb()
+                    log.info("FPS %.1f, худший кадр %.0f мс, RSS %s МБ",
+                             stats_frames / (now - stats_started), worst_dt * 1000,
+                             f"{rss:.0f}" if rss else "?")
+                    stats_started, stats_frames, worst_dt = now, 0, 0.0
+                if self.max_frames and frames >= self.max_frames:
+                    break
+        finally:
+            if self._kms is not None:
+                self._kms.close()
+                self._kms = None
+            pygame.quit()
+        log.info("Лицо остановлено, кадров: %d", frames)
+        return frames

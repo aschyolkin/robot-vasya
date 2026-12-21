@@ -1,0 +1,42 @@
+# protocol/ — общий протокол клиента и сервера
+
+Поднабор XiaoZhi WebSocket **v1**: JSON в text frames, один raw Opus-пакет в каждом binary frame.
+ТЗ — `../docs/tz/protocol/XIAOZHI_COMPATIBILITY.md`; сверка с upstream (commit `a73e9a7`) и все
+принятые решения — **`UPSTREAM.md`**.
+
+Ядро без внешних зависимостей (стандартная библиотека Python ≥ 3.10) — одинаково работает на S905
+и на сервере. Сервер может обернуть модели в pydantic у себя.
+
+| Модуль | Что делает |
+|---|---|
+| `audio.py` | версия протокола, частоты (16/24 кГц), кадр 60 мс, лимит Opus-пакета |
+| `messages.py` | dataclass-модели: `ClientHello`, `ServerHello`, `Listen`, `Abort`, `Stt`, `Llm`, `Tts`, `Alert`, `Mcp`, `Custom`, `Unknown` |
+| `codec.py` | `decode(raw, direction)` / `encode(msg)`, лимиты (64 КБ кадр, 2000 символов текст), `ProtocolError` |
+| `states.py` | `AssistantState` (+ `CONNECTING`, `OFFLINE`), `Event`, `transition()`, `event_for()` |
+| `mcp.py` | JSON-RPC 2.0, белый список инструментов приставки, `DeviceMcpServer` |
+| `scenario.py` | загрузка сценариев `tests/fixtures/protocol/scenarios/`, `walk()` — прогон через автомат |
+| `simulator.py` | сервер/клиент по сценарию поверх `websockets` (только для тестов и отладки) |
+
+```python
+from protocol import decode, encode, Direction, ProtocolError, Unknown
+msg = decode(text_frame, Direction.SERVER_TO_CLIENT)   # ProtocolError -> warning, кадр отбросить
+if isinstance(msg, Unknown): ...                        # system/notify/... -> warning, игнор
+```
+
+## Проверка
+
+```bash
+cd ~/robot
+python3 -m unittest discover -s tests            # без websockets 4 теста симулятора пропускаются
+.venv/bin/python -m unittest discover -s tests   # ПК: все 32
+.venv/bin/python -m protocol.simulator server tests/fixtures/protocol/scenarios/full_cycle.json
+.venv/bin/python -m protocol.simulator client ws://127.0.0.1:8000/xiaozhi/v1/ tests/fixtures/protocol/scenarios/full_cycle.json --token <токен>
+```
+
+Клиент-симулятор, как приставка, берёт `session_id` из server hello: `sess-0001` в сценариях — образец, он
+подменяется в исходящих сообщениях и при сравнении входящих. Против `server/` (mock-провайдеры) проходит
+`full_cycle.json`; остальные сценарии описывают поведение сервера-сценария (обрыв, system/notify) и годятся
+только для `simulator server`.
+
+Замер на S905 (2026-11-09): импорт пакета +5,7 МБ RSS, 250 мс; `decode` — 43 мкс на сообщение.
+Для сравнения на ПК pydantic 2.10 давал +15 МБ сверх dataclasses и был в 5 раз медленнее — поэтому без него.

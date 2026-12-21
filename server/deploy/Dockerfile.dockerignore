@@ -1,0 +1,8 @@
+**
+!protocol/*.py
+!server/**/*.py
+!server/requirements.txt
+!server/prompts/*.md
+**/__pycache__
+server/tests
+server/deploy

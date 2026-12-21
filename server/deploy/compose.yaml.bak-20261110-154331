@@ -1,0 +1,46 @@
+# Приложение TrueNAS «vasya» (Apps → Custom App, YAML) — сервер «Васи», ТЗ server/08.
+# Устроено как остальные свои приложения NAS (aiarr): образ собран на месте, порт только на LAN-адресе
+# NAS, непривилегированный пользователь, корень только для чтения, лимиты.
+# Ставит/обновляет server/deploy/deploy.sh (подставляет тег образа вместо @TAG@).
+#
+# Секреты — не здесь (конфиг приложения виден в UI/API TrueNAS), а в файле
+# /mnt/data/apps/vasya/secrets/vasya.env (root 0600): VASYA_AUTH_TOKEN, позже DeepSeek и n8n.
+services:
+  api:
+    image: vasya-server:@TAG@
+    restart: unless-stopped
+    env_file:
+      - /mnt/data/apps/vasya/secrets/vasya.env
+    environment:
+      TZ: Europe/Moscow
+      VASYA_TIMEZONE: Europe/Moscow
+      VASYA_ASR_PROVIDER: mock
+      VASYA_LLM_PROVIDER: mock
+      VASYA_TTS_PROVIDER: mock
+      # пока нет микрофона/ASR: mock ASR «слышит» эти фразы по кругу (убрать вместе с mock ASR)
+      VASYA_MOCK_ASR_TEXTS: "Вася, как ты себя чувствуешь?|Который час?|Вася, сделай потише|Вася, сделай погромче"
+    ports:
+      # WebSocket приставки: ws://10.110.111.2:30766/xiaozhi/v1/ (только LAN, в интернет не пробрасывать)
+      - "10.110.111.2:30766:8000"
+    user: "3000:3000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: 2
+    mem_limit: 512m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3

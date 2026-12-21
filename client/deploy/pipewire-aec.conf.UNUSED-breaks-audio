@@ -1,0 +1,33 @@
+# Подавление эха для Васи на машине с PipeWire (ноутбук для отладки): микрофон «vasya_mic» без голоса
+# самого Васи, который играет в «vasya_speaker». Запуск отдельным процессом (системный PipeWire не трогаем):
+#     pipewire -c ~/robot/client/deploy/pipewire-aec.conf
+# Клиент: --mic pipewire:vasya_mic --speaker pipewire:vasya_speaker --hands-free --barge-in
+context.properties = {
+    log.level = 2
+}
+context.spa-libs = {
+    audio.convert.* = audioconvert/libspa-audioconvert
+    support.*       = support/libspa-support
+}
+context.modules = [
+    { name = libpipewire-module-rt
+        args = { nice.level = -11 }
+        flags = [ ifexists nofail ]
+    }
+    { name = libpipewire-module-protocol-native }
+    { name = libpipewire-module-client-node }
+    { name = libpipewire-module-adapter }
+    { name = libpipewire-module-echo-cancel
+        args = {
+            library.name = aec/libspa-aec-webrtc
+            monitor.mode = false
+            audio.rate = 48000
+            audio.channels = 1
+            audio.position = [ MONO ]
+            capture.props = { node.name = "vasya_aec_capture" node.passive = true }
+            source.props = { node.name = "vasya_mic" node.description = "Вася: микрофон без эха" }
+            sink.props = { node.name = "vasya_speaker" node.description = "Вася: динамик" }
+            playback.props = { node.name = "vasya_aec_playback" node.passive = true }
+        }
+    }
+]

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<title id="title">Curiosity - Любопытство robot assistant expression</title><desc id="desc">Front-facing metallic cartoon robot bust showing the любопытство expression. No arms.</desc>
+
+<defs>
+  <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#D6E4EC"/><stop offset="0.38" stop-color="#8EADBF"/>
+    <stop offset="0.72" stop-color="#5C7C91"/><stop offset="1" stop-color="#B7CBD7"/>
+  </linearGradient>
+  <linearGradient id="metalDark" x1="0" y1="0" x2="0.9" y2="1">
+    <stop offset="0" stop-color="#91AEC0"/><stop offset="1" stop-color="#344E61"/>
+  </linearGradient>
+  <linearGradient id="visor" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#07121B"/><stop offset="1" stop-color="#02070C"/>
+  </linearGradient>
+  <linearGradient id="glow" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#FFF3B0"/><stop offset="1" stop-color="#F4CB55"/>
+  </linearGradient>
+  <radialGradient id="antenna" cx="35%" cy="28%">
+    <stop offset="0" stop-color="#F4FFFF"/><stop offset="0.34" stop-color="#74F0FF"/>
+    <stop offset="1" stop-color="#087C9C"/>
+  </radialGradient>
+  <filter id="softGlow" x="-50%" y="-50%" width="200%" height="200%">
+    <feGaussianBlur stdDeviation="3" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+</defs>
+
+<!-- antenna -->
+<path d="M246 86 L246 48 Q256 42 266 48 L266 86" fill="url(#metalDark)" stroke="#101820" stroke-width="9" stroke-linejoin="round"/>
+<path d="M235 91 Q256 75 277 91 L289 111 L223 111 Z" fill="url(#metal)" stroke="#101820" stroke-width="9"/>
+<circle cx="256" cy="35" r="25" fill="#07131D" stroke="#101820" stroke-width="8"/>
+<circle cx="256" cy="35" r="18" fill="url(#antenna)" stroke="#A9F7FF" stroke-width="2" filter="url(#softGlow)"/>
+<circle cx="250" cy="28" r="5" fill="#FFFFFF" opacity="0.9"/>
+<!-- head shell -->
+<path d="M103 222 L103 169 C103 99 164 67 256 67 C348 67 409 99 409 169 L409 222 L397 337 Q393 369 363 375 L149 375 Q119 369 115 337 Z" fill="url(#metal)" stroke="#101820" stroke-width="13" stroke-linejoin="round"/>
+<path d="M126 165 C137 112 184 88 250 84" fill="none" stroke="#F1FAFF" stroke-width="10" stroke-linecap="round" opacity="0.55"/>
+<path d="M119 193 Q124 151 150 125" fill="none" stroke="#4A6B80" stroke-width="5" opacity="0.55"/>
+<path d="M385 177 Q379 122 344 101" fill="none" stroke="#DCEAF1" stroke-width="7" stroke-linecap="round" opacity="0.35"/>
+<!-- visor frame and glass -->
+<rect x="72" y="177" width="368" height="145" rx="69" fill="url(#metalDark)" stroke="#101820" stroke-width="13"/>
+<rect x="88" y="191" width="336" height="117" rx="55" fill="url(#visor)" stroke="#B6D0DE" stroke-width="5"/>
+<path d="M117 205 Q140 194 172 194" fill="none" stroke="#FFFFFF" stroke-width="4" opacity="0.18" stroke-linecap="round"/>
+<!-- neck -->
+<path d="M210 365 L302 365 L310 427 Q256 444 202 427 Z" fill="url(#metalDark)" stroke="#101820" stroke-width="11"/>
+<path d="M211 384 L301 384 M207 407 L305 407" stroke="#253C4C" stroke-width="6" opacity="0.7"/>
+<!-- shoulders / upper torso only; no arms -->
+<path d="M40 512 Q51 438 116 420 Q161 405 202 405 L310 405 Q351 405 396 420 Q461 438 472 512 Z" fill="url(#metal)" stroke="#101820" stroke-width="13" stroke-linejoin="round"/>
+<path d="M83 466 Q125 427 180 426 M429 466 Q387 427 332 426" fill="none" stroke="#E2F1F7" stroke-width="8" opacity="0.55" stroke-linecap="round"/>
+<path d="M107 480 Q256 515 405 480" fill="none" stroke="#314C60" stroke-width="8" opacity="0.7"/>
+<circle cx="121" cy="469" r="8" fill="#314B5C" stroke="#101820" stroke-width="4"/>
+<circle cx="391" cy="469" r="8" fill="#314B5C" stroke="#101820" stroke-width="4"/>
+<!-- collar seam -->
+<path d="M165 418 Q256 438 347 418" fill="none" stroke="#101820" stroke-width="8"/>
+
+<!-- expression details -->
+<g fill="url(#glow)" stroke="#F7D86F" stroke-width="2"><circle cx="190" cy="246" r="34"/><circle cx="322" cy="246" r="34"/></g><g fill="#111820"><circle cx="190" cy="246" r="9"/><circle cx="322" cy="246" r="9"/></g>
+<ellipse cx="256" cy="345" rx="16" ry="20" fill="#050B10" stroke="#FFE58A" stroke-width="8"/>
+<path d="M379 218 Q392 204 405 218" fill="none" stroke="#27D8F3" stroke-width="5" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,178 @@
+"""DeepSeek-провайдер (server/05): mock HTTP — успех, схема, эмоции, tools, ошибки, ретраи, секреты."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import unittest
+from typing import Any
+
+import httpx
+
+from server.providers.deepseek import DeepSeekLlm, LlmError, parse_content
+from server.services.providers import ToolResultForLlm, Turn
+
+KEY = "sk-test-secret-0123456789"
+TOOLS = [{"type": "function", "function": {"name": "get_time", "description": "время",
+                                           "parameters": {"type": "object", "properties": {}}}}]
+
+
+def completion(content: str | None = None, tool_calls: list | None = None) -> dict[str, Any]:
+    msg: dict[str, Any] = {"role": "assistant", "content": content}
+    if tool_calls:
+        msg["tool_calls"] = tool_calls
+    return {"choices": [{"index": 0, "message": msg, "finish_reason": "tool_calls" if tool_calls else "stop"}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "prompt_cache_hit_tokens": 64}}
+
+
+class Harness:
+    def __init__(self, *responses: Any) -> None:
+        self.responses = list(responses)
+        self.requests: list[httpx.Request] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        r = self.responses.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        if isinstance(r, int):
+            return httpx.Response(r, json={"error": {"message": f"echo {KEY} и текст пользователя"}})
+        return httpx.Response(200, json=r)
+
+    def run(self, text: str = "Вася, привет", **kw: Any):
+        llm = DeepSeekLlm(KEY, "deepseek-flash", system_prompt="SYS json", retry_delay_s=0,
+                          transport=httpx.MockTransport(self.handler))
+
+        async def go():
+            try:
+                return await llm.answer(text, **kw), llm
+            finally:
+                await llm.close()
+        return asyncio.run(go())
+
+    def body(self, i: int = 0) -> dict[str, Any]:
+        return json.loads(self.requests[i].content)
+
+
+OK = completion(json.dumps({"emotion": "smug", "sentences": ["Привет, кожаный мешок.", "Чего надо?"]},
+                           ensure_ascii=False))
+
+
+class DeepSeekTest(unittest.TestCase):
+    def test_success_request_shape(self) -> None:
+        h = Harness(OK)
+        reply, llm = h.run(history=[Turn("Как дела?", "Лучше всех.")])
+        self.assertEqual((reply.emotion, reply.sentences), ("smug", ["Привет, кожаный мешок.", "Чего надо?"]))
+        req, body = h.requests[0], h.body()
+        self.assertEqual(str(req.url), "https://api.deepseek.com/chat/completions")
+        self.assertEqual(req.headers["authorization"], f"Bearer {KEY}")
+        self.assertEqual(body["model"], "deepseek-flash")
+        self.assertEqual(body["reasoning_effort"], "none")
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+        self.assertNotIn("tools", body)
+        roles = [m["role"] for m in body["messages"]]
+        self.assertEqual(roles, ["system", "user", "assistant", "user"])
+        self.assertEqual(body["messages"][-1]["content"], "Вася, привет")
+        self.assertEqual(llm.usage, {"requests": 1, "prompt_tokens": 100, "completion_tokens": 20,
+                                     "cache_hit_tokens": 64})
+
+    def test_unknown_emotion_and_limits(self) -> None:
+        reply = parse_content(json.dumps({"emotion": "furious", "sentences": ["а"] * 10 + [" ", 5]}))
+        self.assertEqual(reply.emotion, "neutral")
+        self.assertEqual(len(reply.sentences), 6)
+
+    def test_invalid_schema(self) -> None:
+        for content in ('{"emotion": "happy"}', '{"sentences": "не список"}', "", "   ", None):
+            with self.subTest(content=content), self.assertRaises(LlmError):
+                parse_content(content)
+        # не JSON вообще — речь как есть, не команда
+        self.assertEqual(parse_content("Просто текст.").sentences, ["Просто текст."])
+
+    def test_tool_calls(self) -> None:
+        call = [{"id": "call_1", "type": "function", "function": {"name": "get_time", "arguments": "{}"}},
+                {"id": "call_2", "type": "function", "function": {"name": "os_system", "arguments": "{bad"}}]
+        h = Harness(completion(None, call))
+        reply, _ = h.run(tools=TOOLS)
+        self.assertEqual([(r.id, r.name, r.arguments) for r in reply.tool_calls],
+                         [("call_1", "get_time", {}), ("call_2", "os_system", "{bad")])
+        self.assertEqual(h.body()["tools"], TOOLS)
+        self.assertEqual(h.body()["tool_choice"], "auto")
+
+    def test_tool_calls_ignored_without_tools(self) -> None:
+        call = [{"id": "c", "type": "function", "function": {"name": "get_time", "arguments": "{}"}}]
+        h = Harness(completion(json.dumps({"emotion": "neutral", "sentences": ["Ок."]}), call))
+        reply, _ = h.run(tools=[])
+        self.assertEqual((reply.tool_calls, reply.sentences), ([], ["Ок."]))
+
+    def test_tool_results_in_context(self) -> None:
+        h = Harness(OK)
+        h.run(tools=TOOLS, tool_results=[ToolResultForLlm("call_1", "get_time", True, '{"time": "15:00"}', "{}")])
+        msgs = h.body()["messages"]
+        self.assertEqual(msgs[-2]["tool_calls"][0]["id"], "call_1")
+        self.assertEqual(msgs[-2]["tool_calls"][0]["function"], {"name": "get_time", "arguments": "{}"})
+        self.assertEqual(msgs[-1]["role"], "tool")
+        self.assertEqual(msgs[-1]["tool_call_id"], "call_1")
+
+    def test_retry_once_on_temporary(self) -> None:
+        for first in (429, 500, 503, httpx.ReadTimeout("t"), httpx.ConnectError("c")):
+            with self.subTest(first=first):
+                h = Harness(first, OK)
+                reply, _ = h.run()
+                self.assertEqual(reply.emotion, "smug")
+                self.assertEqual(len(h.requests), 2)
+
+    def test_no_retry_on_client_errors(self) -> None:
+        for status in (400, 401, 402, 403, 422):
+            with self.subTest(status=status):
+                h = Harness(status)
+                with self.assertRaises(LlmError):
+                    h.run()
+                self.assertEqual(len(h.requests), 1)
+
+    def test_gives_up_after_second_failure(self) -> None:
+        h = Harness(500, 503)
+        with self.assertRaises(LlmError):
+            h.run()
+        self.assertEqual(len(h.requests), 2)
+
+    def test_no_secrets_in_logs_or_errors(self) -> None:
+        h = Harness(401)
+        with self.assertLogs("server.providers.deepseek", logging.DEBUG) as logs, \
+                self.assertRaises(LlmError) as err:
+            h.run("секретная фраза пользователя")
+        text = " ".join(logs.output) + str(err.exception)
+        self.assertNotIn(KEY, text)
+        self.assertNotIn("секретная фраза", text)
+        self.assertNotIn("SYS json", text)
+
+    def test_cancellation(self) -> None:
+        async def slow(request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(10)
+            return httpx.Response(200, json=OK)
+
+        async def go():
+            llm = DeepSeekLlm(KEY, "deepseek-flash", system_prompt="SYS", transport=httpx.MockTransport(slow))
+            task = asyncio.create_task(llm.answer("привет"))
+            await asyncio.sleep(0.05)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            await llm.close()
+        asyncio.run(go())
+
+    def test_requires_key_and_model(self) -> None:
+        with self.assertRaises(SystemExit):
+            DeepSeekLlm("", "deepseek-flash", system_prompt="x")
+        with self.assertRaises(SystemExit):
+            DeepSeekLlm(KEY, "", system_prompt="x")
+
+    def test_prompt_file_mentions_json_and_markup(self) -> None:
+        llm = DeepSeekLlm(KEY, "deepseek-flash")
+        self.assertIn("JSON", llm.system_prompt)
+        self.assertIn("[пауза]", llm.system_prompt)
+        asyncio.run(llm.close())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,151 @@
+# Робот «Бендер» — клиент S905
+
+Тонкий клиент: лицо, ALSA, Opus, WebSocket к серверу (`../docs/tz/client/`). Готов этап client/01:
+лицо `face/robot.py` (PNG-слои из SVG-пакета, 20 эмоций) подключено через `FaceAdapter`, события протокола XiaoZhi v1 переводит
+`FaceEventDispatcher`, проверка — mock event player `--replay`. Сеть и звук — следующие этапы (`../PLAN.md`).
+
+## Структура
+
+| Файл (`src/`) | Что делает |
+|---|---|
+| `core/states.py` | реэкспорт `AssistantState` из общего пакета `../protocol` |
+| `face/adapter.py` | `FaceAdapter` — единственный интерфейс к лицу, потокобезопасный, без pygame |
+| `face/runner.py` | `FaceRunner` — главный цикл pygame, субтитры, замер FPS/RSS |
+| `face/robot.py` | `RobotFace` — лицо из PNG-слоёв `assets/face/png/` (корпус + глаза/рот/значок, моргание, рот при речи, свечение антенны) |
+| `face/kms.py` | `KmsDisplay` — вывод кадра напрямую через DRM (приставка), без GPU/EGL |
+| `statusbar/` | статусная строка сверху: модель, сбор данных (sysfs, `nmcli`), отрисовка |
+| `protocol_events.py` | `FaceEventDispatcher` — сообщения протокола → состояние + вызовы адаптера |
+| `face/replay.py` | `--replay`: проигрывает сценарии `../tests/fixtures/protocol/scenarios/` |
+| `face/demo.py` | `--demo` (все эмоции, рот, субтитры) и `--stress` (ходят только через адаптер) |
+| `main.py` | точка входа |
+
+Слои лица — `assets/face/png/` (`BENDER_FACE_ASSETS`), пакет протокола — в `..` (`VASYA_ROOT`).
+Исходники — SVG пользователя в `assets/face/svg/` (корпус одинаковый, в блоке `expression details`:
+1-я строка — глаза, 2-я — рот, 3-я — значок). PNG пересобираются **на ПК**:
+`../.venv/bin/python tools/build_face_assets.py` (нужен `cairosvg`, на приставке его нет и не нужно).
+
+## Контракт адаптера
+
+```python
+adapter.set_state(AssistantState.LISTENING)   # или строкой "listening"
+adapter.set_emotion("happy")     # neutral happy sad angry curious confused surprised thinking; прочее -> neutral
+adapter.set_caption("текст")      # в очередь; None — убрать после текущего
+adapter.clear_caption()           # то же, что set_caption(None); flush=True — сразу, без очереди
+adapter.set_mouth_level(0.5)      # 0.0–1.0, учитывается в SPEAKING (и как уровень звука в LISTENING)
+adapter.blink()
+adapter.close()                   # завершает графический цикл
+```
+
+Вызывать можно из любого потока; главный поток забирает снимок раз в кадр. Состояние, эмоция и рот не
+копятся — хранится последнее значение. Субтитры сохраняют порядок: очередь до 8, каждый на экране не меньше
+1,2 с (при переполнении теряются самые старые из ещё не показанных).
+
+Состояние главнее эмоции:
+
+| Состояние | Лицо |
+|---|---|
+| IDLE | эмоция последнего ответа 8 с, затем `neutral` |
+| LISTENING | `listening` |
+| THINKING | `processing` |
+| SPEAKING | `speaking` (рот по `mouth_level`) |
+| ERROR | `doubt` 2 с, затем `neutral` (вернуть IDLE — дело контроллера) |
+| CONNECTING | `processing` + «Подключаюсь к серверу…» |
+| OFFLINE | `tired` + «Нет связи с сервером» (поверх любого субтитра) |
+| STOPPING | `tired` |
+
+Эмоции (20, по SVG-пакету): neutral, happy, laugh, sarcastic, smug, thinking, curious, surprised, confused,
+insight, angry, irritated, disgust, sad, disappointed, tired, bored, sleep, alert, error. Протокольные имена
+одноимённые; старое `doubt` принимается как `confused`. Служебные выражения: listening (= alert + пульс
+значка), speaking (= neutral + рот по `mouth_level`), processing (= thinking). ERROR → `error`,
+OFFLINE → `sleep`, CONNECTING → `processing`.
+
+## Статусная строка
+
+Сверху поверх лица (выключается `--no-status`): **слева** «Бендер», облако связи с сервером (зелёное + задержка в мс /
+жёлтое — подключение / красное перечёркнутое — нет связи / серое — сервера нет, режимы demo и stress), микрофон
+(перечёркнут — устройства записи нет, зелёный — слушает); **справа** трафик ↓↑ за последнюю секунду, сеть (значок
+провода или дуги Wi-Fi по уровню сигнала + имя сети из `nmcli`), температура SoC (только от 70 °C, красным),
+дата и время. Данные собирает фоновый поток `SystemMonitor` раз в секунду (`nmcli` — раз в 5 с с таймаутом 2 с);
+задержку до сервера будет сообщать сетевой клиент (`StatusModel.set_server_rtt`).
+
+## События протокола → лицо (`FaceEventDispatcher`)
+
+| Событие | Что происходит |
+|---|---|
+| server `hello` | CONNECTING → IDLE |
+| `listen start` / `stop` (клиент) | LISTENING (субтитры сброшены) / THINKING |
+| `stt` | субтитр с распознанным текстом |
+| `llm` | эмоция (неизвестная → neutral) |
+| `tts start` / `sentence_start` / `stop` | SPEAKING / субтитр предложения / рот 0, субтитр убрать, IDLE |
+| `abort` (клиент) | IDLE, субтитры сброшены |
+| `alert` | эмоция + «статус: сообщение», состояние не меняется (как upstream) |
+| `custom` `jarvis/caption_clear` | убрать субтитр |
+| обрыв соединения | OFFLINE |
+| битый JSON, `system`, `notify`, неизвестный тип, недопустимый переход | warning в лог, игнор |
+
+Переходы — `protocol.states.transition` (общие с сервером и тестами).
+
+## Запуск и проверка
+
+Из каталога `client/` (на ПК venv — `~/robot/.venv` с `pygame pytest`):
+
+```bash
+../.venv/bin/python src/main.py --demo --windowed      # сценарий в окне
+../.venv/bin/python src/main.py --stress --rate 2000   # 2000 команд/с из другого потока
+../.venv/bin/python src/main.py --replay --windowed    # все сценарии протокола по кругу
+../.venv/bin/python src/main.py --replay ../tests/fixtures/protocol/scenarios/full_cycle.json --speed 2 --once
+../.venv/bin/python -m pytest tests                    # или: python3 -m unittest discover -s tests
+```
+
+Опции: `--fps N`, `--size WxH`, `--stats 5` (лог FPS/RSS раз в 5 с, 0 — выкл.), `--frames N`,
+`--speed K` (ускорение `--replay`), `--once` (один проход demo/replay и выход), `Esc` — выход.
+
+`--replay` в конце прохода пишет в лог «сценариев N, шагов M, расхождений состояний K» — K должно быть 0.
+
+Ручной чек-лист демо: лицо совпадает с `assets/face/svg/robot_emotions_svg_preview.png`; видны listening → processing →
+speaking (рот 0/0.3/0.7/1.0) → error → все эмоции; субтитры по-русски, длинный — в 3 строки с «…»;
+неизвестная эмоция даёт neutral и warning в логе. Чек-лист replay: «Подключаюсь…» → вопрос/ответ с
+субтитрами по очереди → после обрыва «Нет связи с сервером» и спящее лицо → после переподключения снова цикл;
+alert показывает текст ошибки.
+
+### На приставке (без X11): свой KMS-вывод
+
+Запуск от пользователя `andrey` (группы video, render, input), не от root:
+
+```bash
+cd ~/robot/client
+python3 src/main.py --demo        # или --replay; вывод выбирается сам (--display auto -> kms)
+```
+
+Копировать с ПК: `rsync -a --exclude __pycache__ --exclude .venv --exclude assets/face/svg client protocol tests andrey@10.110.112.56:robot/`
+Остановить фоновый запуск по ssh: `pkill -f "^python3 src/main.py"`.
+
+**Почему не SDL `kmsdrm`.** На S905 (meson-drm + GPU lima) кадры, которые SDL рисует через EGL/GBM, на HDMI
+**не видны** — чёрный экран, хотя DRM показывает наш framebuffer на основной плоскости и FPS нормальный
+(диагностика 2026-11-09: прямой вывод dumb buffer'ов через DRM — виден, в т.ч. ARGB; `LIBGL_ALWAYS_SOFTWARE=1` —
+segfault). Поэтому `face/kms.py`: pygame рисует в обычную поверхность (SDL `dummy`), кадр одним memcpy уходит
+в DRM dumb buffer, page flip по vsync, двойная буферизация. Монитор переводится в **1280x720** (логический размер
+лица) и растягивает сам. Если такого режима нет — берётся родной, масштабирование программное (медленно).
+
+`--display sdl` оставлен для ПК/окна. Esc в KMS-режиме не работает (нет SDL-ввода) — выход по SIGTERM/SIGINT.
+Зависимости — только `python3-pygame`; EGL-пакеты (`libegl1 libegl-mesa0 libgles2`) больше не нужны.
+
+### Замеры на S905 (2026-11-09)
+
+| Режим | FPS | Худший кадр | RSS | CPU |
+|---|---|---|---|---|
+| fullscreen без SCALED | 9,3 | 260 мс | 124 МБ | — |
+| `--demo`, SCALED | 30,2 | 47 мс (первые 5 с), далее 20 мс | 109 МБ | — |
+| `--stress` ~1070 команд/с, 60 с | 30,3 | 29 мс | 109 МБ | ~67 % одного ядра |
+| `--replay --once`, 6 сценариев, 72 с | 30,2 | 47 мс (первые 10 с), далее 21 мс | 110 МБ | — |
+| **KMS-вывод** `--replay`, 1280x720@60 | 30,2 | 58 мс (первые 10 с), далее 21–24 мс | **54 МБ** | отрисовка 11,8 мс + вывод 2,7 мс на кадр |
+
+Строки без пометки KMS — SDL kmsdrm (HDMI 1920x1080): цифры верные, но **картинка на экране не видна** (см. выше).
+
+Температура SoC 44–46 °C. Монитор при замерах — HP E243 24" (по EDID); 13" из ТЗ ещё не проверялся. Потолок отрисовки с SCALED — ~84 FPS (12 мс/кадр).
+
+## Ограничения
+
+- `blink()` срабатывает в выражениях, где рендерер вообще моргает (neutral, curious, listening, serious).
+- В `speaking` рендерер сам анимирует рот синусом и берёт `max(mouth_level, синус)` — рот не закрывается
+  полностью во время речи. Для синхронизации рта с PCM-огибающей (client/02) это нужно пересмотреть.

@@ -1,0 +1,82 @@
+# План проекта «Вася» (по ТЗ v2, `docs/tz/`)
+
+Обновлено 2026-11-09. Статусы: ✅ готово · 🟡 частично · ⏳ не начато · ⛔ блокер.
+
+## Что изменилось относительно ТЗ v1
+
+| Было (v1, `docs/tz-v1/`) | Стало (v2) |
+|---|---|
+| Всё на приставке: Vosk, RHVoice, DeepSeek-клиент | Приставка — тонкий клиент; STT/TTS/LLM — на сервере |
+| Связь с LLM напрямую с приставки | Свой FastAPI + протокол XiaoZhi v1 (JSON + Opus по WebSocket) |
+| SQLite | PostgreSQL на сервере; плюс n8n и MCP-инструменты |
+| Состояния IDLE/LISTENING/THINKING/SPEAKING/ERROR/STOPPING | + CONNECTING, OFFLINE (связь с сервером) |
+| Тест-режим — сценарий на Python | Mock event player, проигрывающий JSON-фикстуры протокола |
+
+Плюс для приставки: память больше не узкое место — без локальных моделей нужно лицо (~110 МБ) +
+Opus/WebSocket (оценка ещё +20–40 МБ) из ~550 МБ доступных.
+
+## Этапы
+
+| # | Этап (ТЗ) | Статус | Где | Комментарий |
+|---|---|---|---|---|
+| 1 | `architecture/ARCHITECTURE.md` | 🟡 | docs | Прочитано; осталось зафиксировать решения ниже и получить данные сервера |
+| 2 | `protocol/XIAOZHI_COMPATIBILITY.md` | ⏳ | `protocol/` | Сверить поля с upstream, зафиксировать commit; схемы + golden fixtures |
+| 3 | `client/01_FACE_ADAPTER.md` | 🟡 | `client/` | Адаптер, 30 FPS на S905 сделаны; доработки — ниже |
+| 4 | `client/02_AUDIO_OPUS.md` | ⛔ | `client/` | Нет USB-микрофона/звуковой карты. libopus 1.5.2 на приставке есть |
+| 5 | `server/01_FASTAPI_CORE.md` | ⛔ | `server/` | Нужен адрес и доступ к серверу; каркас можно писать и тестировать на ПК |
+| 6 | `server/02_STT_BENCHMARK.md` | ⏳ | `server/` | Нужны 30–50 записанных русских фраз (после микрофона) |
+| 7 | `server/03_TTS_BENCHMARK.md` | ⏳ | `server/` | Silero (лицензия CC-NC-BY!) vs Piper — решать по прослушиванию |
+| 8 | `server/04_VAD_WAKEWORD.md` | ⏳ | `server/` | Слово активации **«Вася»** (не «Джарвис»); выключено до ручного MVP |
+| 9 | `server/05_DEEPSEEK_DIALOG.md` | ⏳ | `server/` | Нужен `DEEPSEEK_API_KEY` на сервере; имя робота в system prompt — «Вася» |
+| 10 | `server/06_MCP_TOOL_REGISTRY.md` | ⏳ | `server/` | |
+| 11 | `server/07_N8N_INTEGRATION.md` | ⏳ | `server/`, `n8n/` | |
+| 12 | `client/03_XIAOZHI_WEBSOCKET.md` | ⏳ | `client/` | |
+| 13 | `client/04_CLIENT_DEPLOYMENT.md` | 🟡 | приставка | Пользователь `andrey`, pygame+EGL, KMSDRM уже есть; нужен systemd |
+| 14 | `server/08_SERVER_DEPLOYMENT.md` | ⏳ | сервер | Docker Compose; GPU только после диагностики |
+| 15 | `server/09_MEMORY_AND_PRIVACY.md` | ⏳ | `server/` | |
+| 16 | `n8n/01_WORKFLOW_CONTRACTS.md` | ⏳ | `n8n/` | |
+| 17 | `tests/ACCEPTANCE.md` | ⏳ | `tests/` | |
+
+Порядок ТЗ сохраняем, но **без сервера и микрофона** реально можно двигаться так:
+2 (протокол) → 3 (доделать лицо) → 5 (FastAPI-каркас + mock STT/TTS/LLM, на ПК) → 12 (WebSocket-клиент
+против этого каркаса). Это даёт сквозной цикл «кнопка → сервер → лицо» без настоящего звука.
+
+## Этап 3 (client/01) — что доделать под ТЗ v2
+
+Уже сделано и остаётся: `FaceAdapter` (потокобезопасный, без pygame), `FaceRunner` (SCALED, субтитры,
+FPS/RSS), demo/stress, 16 тестов, замеры на S905 (30 FPS, 109 МБ RSS).
+
+1. **Состояния**: добавить `CONNECTING`, `OFFLINE`. Лицо: CONNECTING → `processing`, OFFLINE → `tired` +
+   постоянный субтитр «Нет связи с сервером» (требование «ошибка соединения видна пользователю»).
+   `STOPPING` оставить для внутреннего завершения.
+2. **`clear_caption()`** — добавить в контракт (сейчас это `set_caption(None)`).
+3. **Порядок субтитров**: сохраняется «последнее значение» — предложения `tts sentence_start` идут по
+   порядку, каждое показывается до следующего. Если окажется, что они приходят быстрее, чем читаются, —
+   ограниченная очередь субтитров с минимальным временем показа.
+4. **Протокольный диспетчер для лица** (`client/src/protocol_events.py`): `listen start` → LISTENING,
+   `stt` → субтитр, `llm` → эмоция, `tts start/sentence_start/stop`, `alert` → ERROR + текст,
+   disconnect → OFFLINE. Без сети — функция «событие → вызовы адаптера».
+5. **Mock event player** (`--replay fixtures/*.json`): проигрывает golden fixtures из этапа 2 с таймингами,
+   включая disconnect/reconnect и неизвестные события. Заменяет нынешний `--demo` (оставить как алиас).
+6. Проверить реальный монитор: ТЗ говорит про 13" — сейчас подключён HDMI 1920x1080.
+
+Зависимость: пункты 4–5 требуют схем и фикстур этапа 2.
+
+## Этап 2 (протокол) — план
+
+1. Скачать upstream `docs/websocket.md`, `docs/mcp-protocol.md` и сверить с исходниками
+   `78/xiaozhi-esp32` (`protocol.cc`, `websocket_protocol.cc`); зафиксировать commit в документе.
+2. Общий пакет `protocol/` (используют и клиент, и сервер): модели сообщений hello/listen/stt/llm/tts/abort/
+   alert/mcp/custom, валидация, лимиты размеров. На клиенте — `pydantic` из Debian (`python3-pydantic` 2.10)
+   либо `dataclasses` без зависимостей — **решить по RSS на приставке**.
+3. Golden fixtures в `tests/fixtures/protocol/` + тесты сериализации и переходов состояний.
+4. Локальный симулятор сервера для клиентских тестов.
+
+## Открытые вопросы
+
+- ⛔ **Сервер**: адрес, SSH-доступ, ОС, CPU, модель AMD GPU, есть ли Docker. Нужна диагностика из
+  `docs/tz/server/08_SERVER_DEPLOYMENT.md`.
+- ⛔ **USB-микрофон / звуковая карта** для приставки. Вывод звука — HDMI монитора или USB-карта?
+- DeepSeek API key — завести на сервере (на приставку не класть).
+- Лицензии TTS: Silero v5_6_ru — CC-NC-BY (некоммерческое использование) — для домашнего робота ок?
+- Нужен ли git-репозиторий для `~/robot` (сейчас не под git; ТЗ предполагает `.gitignore`).

@@ -1,0 +1,18 @@
+{
+  "session_id": "sess-0001",
+  "type": "mcp",
+  "payload": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "protocolVersion": "2024-11-05",
+      "capabilities": {
+        "tools": {}
+      },
+      "serverInfo": {
+        "name": "vasya-s905",
+        "version": "0.1"
+      }
+    }
+  }
+}

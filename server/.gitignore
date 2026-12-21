@@ -1,0 +1,11 @@
+.env
+*.env.local
+__pycache__/
+*.pyc
+models/
+logs/
+*.wav
+*.opus
+*.pcm
+*.db
+tmp/

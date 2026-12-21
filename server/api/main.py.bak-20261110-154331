@@ -1,0 +1,135 @@
+"""FastAPI-приложение сервера «Васи».
+
+    cd ~/robot && VASYA_AUTH_TOKEN=... python -m server.api.main --host 127.0.0.1 --port 8000
+
+Эндпоинты: GET /health/live, GET /health/ready, GET /api/v1/status (bearer), WS /xiaozhi/v1/.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import logging
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Callable
+
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
+
+from ..core.config import Settings
+from ..core.session_manager import SessionManager, new_session_id
+from ..protocol import opus
+from ..protocol.xiaozhi_v1 import CLOSE_NORMAL
+from ..providers import mock
+from ..services.providers import Providers
+from ..tools.builtin import register_builtin
+from ..tools.registry import ToolRegistry
+from .websocket import device_endpoint
+
+log = logging.getLogger("server")
+VERSION = "0.1.0"
+WS_PATH = "/xiaozhi/v1/"
+
+
+@dataclass
+class AppState:
+    settings: Settings
+    providers: Providers
+    sessions: SessionManager
+    started_at: float
+    tools: ToolRegistry
+
+    def server_info(self) -> dict:
+        """Сводка для инструмента get_server_status (без идентификаторов устройств и секретов)."""
+        return {"version": VERSION, "uptime_s": round(time.monotonic() - self.started_at),
+                "sessions": len(self.sessions.sessions()),
+                "providers": {"asr": self.providers.asr.name, "llm": self.providers.llm.name,
+                              "tts": self.providers.tts.name}}
+
+
+def create_app(settings: Settings | None = None, providers: Providers | None = None,
+               session_id_factory: Callable[[], str] = new_session_id,
+               tools: ToolRegistry | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    texts = [t.strip() for t in settings.mock_asr_texts.split("|") if t.strip()]
+    providers = providers or mock.build(settings.asr_provider, settings.llm_provider,
+                                        settings.tts_provider, texts or None)
+    if tools is None:
+        tools = ToolRegistry(secrets_to_redact=(settings.auth_token.get_secret_value(),))
+        register_builtin(tools, timezone=settings.timezone)
+    state = AppState(settings, providers, SessionManager(session_id_factory), time.monotonic(),
+                     tools)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if not settings.auth_configured:
+            log.error("VASYA_AUTH_TOKEN не задан — устройства подключиться не смогут")
+        yield
+        await state.sessions.close_all(CLOSE_NORMAL)
+
+    app = FastAPI(title="Vasya server", version=VERSION, lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.vasya = state
+
+    @app.get("/health/live")
+    async def live() -> dict:
+        return {"status": "ok"}
+
+    @app.get("/health/ready")
+    async def ready() -> JSONResponse:
+        checks = await providers.readiness()
+        checks["opus"] = opus.available()
+        checks["auth"] = settings.auth_configured
+        ok = all(checks.values())
+        return JSONResponse({"status": "ok" if ok else "degraded", "checks": checks},
+                            status_code=200 if ok else 503)
+
+    @app.get("/api/v1/status")
+    async def status(authorization: str = Header(default="")) -> dict:
+        token = settings.auth_token.get_secret_value()
+        scheme, _, value = authorization.partition(" ")
+        if not token or scheme.lower() != "bearer" or not hmac.compare_digest(
+                value.strip().encode(), token.encode()):
+            raise HTTPException(401, "unauthorized")
+        now = time.monotonic()
+        return {
+            "version": VERSION,
+            "uptime_s": round(now - state.started_at),
+            "providers": {"asr": providers.asr.name, "llm": providers.llm.name,
+                          "tts": providers.tts.name},
+            # без device_id/client_id: статус — для мониторинга, не для идентификации
+            "sessions": [{"state": s.controller.state.value, "age_s": round(now - s.started_at),
+                          "stats": s.controller.stats,
+                          "device_mcp": sorted(s.controller.device.tools)
+                          if s.controller.device and s.controller.device.ready else None}
+                         for s in state.sessions.sessions()],
+            "tools": state.tools.names(),
+            # аудит вызовов: без значений аргументов (там может быть речь пользователя)
+            "tool_audit": [e.to_dict() for e in list(state.tools.audit)[-20:]],
+        }
+
+    app.add_api_websocket_route(WS_PATH, device_endpoint)
+    return app
+
+
+def main() -> None:
+    import uvicorn
+
+    from protocol.codec import MAX_JSON_BYTES
+
+    p = argparse.ArgumentParser(description="Сервер «Васи» (FastAPI)")
+    p.add_argument("--host", default="127.0.0.1", help="адрес (по умолчанию только локально)")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--log-level", default="info")
+    args = p.parse_args()
+    logging.basicConfig(level=args.log_level.upper(),
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    uvicorn.run(create_app(), host=args.host, port=args.port, log_level=args.log_level,
+                ws_max_size=MAX_JSON_BYTES, ws_ping_interval=30, ws_ping_timeout=30,
+                proxy_headers=False, server_header=False)
+
+
+if __name__ == "__main__":
+    main()

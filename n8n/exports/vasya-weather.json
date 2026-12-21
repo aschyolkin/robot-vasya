@@ -1,0 +1,226 @@
+{
+  "id": "vasyaWeatherFl01",
+  "name": "Vasya — погода",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vasya-weather",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "4f8d1c2a-6b3e-4a9f-8e7d-0f1a2b3c4d02-webhook",
+      "name": "Webhook",
+      "webhookId": "4f8d1c2a-6b3e-4a9f-8e7d-0f1a2b3c4d02",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "VasyaWebhookAuth",
+          "name": "Vasya — webhook token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $input.first().json.body;\nconst body = (req && typeof req === 'object' && !Array.isArray(req)) ? req : {};\nconst rid = (typeof body.request_id === 'string' && /^[A-Za-z0-9._:\\/-]{1,64}$/.test(body.request_id))\n  ? body.request_id : '';\nfunction fail(status, code, message) {\n  return [{ json: { valid: false, status,\n    response: { request_id: rid, ok: false, data: null, error: { code, message } } } }];\n}\nfunction argsOf(allowed) {\n  const a = body.arguments;\n  if (a === undefined || a === null) return {};\n  if (typeof a !== 'object' || Array.isArray(a)) return null;\n  for (const k of Object.keys(a)) if (!allowed.includes(k)) return null;\n  return a;\n}\nif (!rid) return fail(400, 'invalid_request', 'Нет корректного request_id');\n\nif (body.tool !== 'get_weather') return fail(400, 'invalid_tool', 'Неизвестный инструмент');\nconst a = argsOf(['day', 'latitude', 'longitude', 'place', 'timezone']);\nif (a === null) return fail(400, 'invalid_arguments', 'Параметры действия некорректны');\nconst day = a.day === undefined ? 'today' : a.day;\nconst lat = a.latitude, lon = a.longitude;\nconst tz = a.timezone === undefined ? 'Europe/Moscow' : a.timezone;\nconst place = a.place === undefined ? '' : a.place;\nif (!['today', 'tomorrow', 'week'].includes(day)\n    || typeof lat !== 'number' || !(lat >= -90 && lat <= 90)\n    || typeof lon !== 'number' || !(lon >= -180 && lon <= 180)\n    || typeof tz !== 'string' || !/^[A-Za-z_]+\\/[A-Za-z_]+$/.test(tz)\n    || typeof place !== 'string' || place.length > 60)\n  return fail(400, 'invalid_arguments', 'Параметры действия некорректны');\nreturn [{ json: { valid: true, request_id: rid, day, latitude: lat, longitude: lon, timezone: tz, place } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "Проверка-запроса-id",
+      "name": "Проверка запроса"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "valid-cond",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "id": "if-id",
+      "name": "Запрос верный?"
+    },
+    {
+      "parameters": {
+        "url": "https://api.met.no/weatherapi/locationforecast/2.0/compact",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "lat",
+              "value": "={{ Number($json.latitude.toFixed(4)) }}"
+            },
+            {
+              "name": "lon",
+              "value": "={{ Number($json.longitude.toFixed(4)) }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "vasya-home-robot/1.0 (personal non-commercial voice assistant)"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 6000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        -100
+      ],
+      "id": "http-id",
+      "name": "MET Norway",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// MET Norway locationforecast/2.0/compact: часовой ряд, затем 6-часовой. Время — UTC, сутки считаем в q.timezone.\nconst q = $('Проверка запроса').first().json;\nconst r = $input.first().json;\nconst SYMBOLS = {clearsky: 'ясно', fair: 'малооблачно', partlycloudy: 'переменная облачность',\n  cloudy: 'пасмурно', fog: 'туман', lightrain: 'небольшой дождь', rain: 'дождь', heavyrain: 'сильный дождь',\n  lightrainshowers: 'небольшой ливень', rainshowers: 'ливень', heavyrainshowers: 'сильный ливень',\n  lightsleet: 'небольшой мокрый снег', sleet: 'мокрый снег', heavysleet: 'сильный мокрый снег',\n  lightsleetshowers: 'небольшой мокрый снег', sleetshowers: 'мокрый снег', heavysleetshowers: 'сильный мокрый снег',\n  lightsnow: 'небольшой снег', snow: 'снег', heavysnow: 'сильный снег',\n  lightsnowshowers: 'небольшой снегопад', snowshowers: 'снегопад', heavysnowshowers: 'сильный снегопад'};\nconst describe = (code) => {\n  if (typeof code !== 'string') return 'без описания';\n  const base = code.replace(/_(day|night|polartwilight)$/, '');\n  if (base.includes('thunder')) return 'гроза';\n  return SYMBOLS[base] || 'без описания';\n};\nconst err = (code, message, status) => [{ json: { status,\n  response: { request_id: q.request_id, ok: false, data: null, error: { code, message } } } }];\nconst series = r && r.properties && Array.isArray(r.properties.timeseries) ? r.properties.timeseries : null;\nif (r.error || !series || !series.length)\n  return err('service_unavailable', 'Сервис погоды временно недоступен', 502);\nconst fmt = new Intl.DateTimeFormat('en-CA', { timeZone: q.timezone, year: 'numeric', month: '2-digit',\n  day: '2-digit', hour: '2-digit', hourCycle: 'h23' });\nconst local = (iso) => {\n  const p = Object.fromEntries(fmt.formatToParts(new Date(iso)).map((x) => [x.type, x.value]));\n  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };\n};\nconst round = (v) => (typeof v === 'number' ? Math.round(v) : null);\nconst days = new Map();\nfor (let i = 0; i < series.length; i++) {\n  const s = series[i], d = s.data || {}, t = d.instant && d.instant.details || {};\n  const { date, hour } = local(s.time);\n  if (!days.has(date)) days.set(date, { date, temps: [], precip: 0, symbol: null, dist: 99 });\n  const day = days.get(date);\n  if (typeof t.air_temperature === 'number') day.temps.push(t.air_temperature);\n  const next = series[i + 1];\n  const stepH = next ? (new Date(next.time) - new Date(s.time)) / 3600000 : 6;\n  const block = stepH <= 1 ? d.next_1_hours : d.next_6_hours;\n  if (block && block.details && typeof block.details.precipitation_amount === 'number')\n    day.precip += block.details.precipitation_amount;\n  const sym = (d.next_6_hours || d.next_1_hours || {}).summary;\n  if (sym && Math.abs(hour - 12) < day.dist) { day.symbol = sym.symbol_code; day.dist = Math.abs(hour - 12); }\n}\nconst summary = (day) => ({ date: day.date, t_min: round(Math.min(...day.temps)), t_max: round(Math.max(...day.temps)),\n  precipitation_mm: Math.round(day.precip * 10) / 10, description: describe(day.symbol) });\nconst all = [...days.values()].filter((d) => d.temps.length);\nconst data = { place: q.place, timezone: q.timezone, source: 'MET Norway (api.met.no)' };\nif (q.day === 'week') {\n  data.days = all.slice(0, 7).map(summary);\n} else {\n  if (q.day === 'today') {\n    const s = series[0], t = s.data.instant.details, n1 = s.data.next_1_hours || {};\n    data.now = { time: s.time, temperature: round(t.air_temperature), wind_ms: round(t.wind_speed),\n      humidity: round(t.relative_humidity), description: describe(n1.summary && n1.summary.symbol_code),\n      precipitation_mm_next_hour: n1.details ? n1.details.precipitation_amount : null };\n  }\n  const day = all[q.day === 'today' ? 0 : 1];\n  if (!day) return err('service_unavailable', 'Нет прогноза на этот день', 502);\n  data.day = summary(day);\n}\nreturn [{ json: { status: 200, response: { request_id: q.request_id, ok: true, data, error: null } } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -100
+      ],
+      "id": "Сборка-ответа-id",
+      "name": "Сборка ответа"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.response }}",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1100,
+        0
+      ],
+      "id": "respond-id",
+      "name": "Ответ"
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Проверка запроса",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Проверка запроса": {
+      "main": [
+        [
+          {
+            "node": "Запрос верный?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Запрос верный?": {
+      "main": [
+        [
+          {
+            "node": "MET Norway",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ответ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MET Norway": {
+      "main": [
+        [
+          {
+            "node": "Сборка ответа",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Сборка ответа": {
+      "main": [
+        [
+          {
+            "node": "Ответ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "vasya": true
+  }
+}

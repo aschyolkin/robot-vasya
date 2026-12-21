@@ -1,0 +1,4 @@
+{
+  "direction": "c2s",
+  "raw": "{\"type\": \"hello\", \"version\": 1, \"features\": {\"mcp\": true, \"aec\": false}, \"transport\": \"websocket\", \"audio_params\": {\"format\": \"opus\", \"sample_rate\": 16000, \"channels\": 1, \"frame_duration\": 25}}"
+}

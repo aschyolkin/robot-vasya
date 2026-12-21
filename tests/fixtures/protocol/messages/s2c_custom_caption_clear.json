@@ -1,0 +1,8 @@
+{
+  "session_id": "sess-0001",
+  "type": "custom",
+  "payload": {
+    "namespace": "jarvis",
+    "event": "caption_clear"
+  }
+}

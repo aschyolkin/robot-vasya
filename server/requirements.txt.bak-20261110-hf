@@ -1,0 +1,9 @@
+# Сервер «Васи», этап server/01 (проверено на ПК, Python 3.12).
+# Системно: libopus0 (Opus через ctypes, pip-пакет не нужен).
+fastapi==0.162.2
+uvicorn==0.54.0
+pydantic==2.14.3
+num2words==0.5.14   # числа -> слова для TTS (services/text_norm.py)
+websockets==15.0.1   # WebSocket-реализация uvicorn + клиент-симулятор protocol.simulator
+asyncpg==0.32.0      # PostgreSQL: история, память, аудит (server/09)
+httpx==0.28.1        # клиент TTS-сервиса (и TestClient в тестах)

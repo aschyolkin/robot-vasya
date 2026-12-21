@@ -1,0 +1,15 @@
+{
+  "session_id": "sess-0001",
+  "type": "mcp",
+  "payload": {
+    "jsonrpc": "2.0",
+    "method": "tools/call",
+    "params": {
+      "name": "self.audio_speaker.set_volume",
+      "arguments": {
+        "volume": 40
+      }
+    },
+    "id": 3
+  }
+}

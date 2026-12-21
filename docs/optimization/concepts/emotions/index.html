@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вася · Шесть характеров</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#091e24;color:#fff4da;font:16px/1.4 system-ui,sans-serif}
+main{max-width:1240px;margin:auto;padding:clamp(16px,3vw,40px)}
+h1{font-size:clamp(28px,4vw,48px);letter-spacing:-.04em;margin:0}
+p{color:#b2cecc;margin:4px 0 22px}
+fieldset{display:flex;flex-wrap:wrap;gap:7px;border:0;padding:0;margin:0 0 18px}
+legend,input{position:absolute;opacity:0;width:1px;height:1px}
+label{padding:9px 16px;border:1px solid #486168;border-radius:24px;cursor:pointer;font-weight:600}
+label:hover{background:#21434a}
+input:checked+label{background:#ffad58;color:#171525;border-color:#ffad58}
+input:focus-visible+label{outline:3px solid white;outline-offset:2px}
+section{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+a{display:block;color:inherit;text-decoration:none;font-size:18px;font-weight:650}
+a:hover{color:#ffad58}
+b{color:#ffad58;margin-right:10px}
+span{display:block;aspect-ratio:1;overflow:hidden;border-radius:12px;margin-bottom:7px}
+img{display:block;width:300%;transform:translate(var(--x),var(--y))}
+main:has(#e0:checked) section{--x:0%;--y:0%}
+main:has(#e1:checked) section{--x:-33.333333333333336%;--y:0%}
+main:has(#e2:checked) section{--x:-66.66666666666667%;--y:0%}
+main:has(#e3:checked) section{--x:0%;--y:-50%}
+main:has(#e4:checked) section{--x:-33.333333333333336%;--y:-50%}
+main:has(#e5:checked) section{--x:-66.66666666666667%;--y:-50%}
+main:has(#e6:checked) section{grid-template-columns:repeat(2,1fr)}
+main:has(#e6:checked) span{aspect-ratio:3/2}
+main:has(#e6:checked) img{width:100%;transform:none}
+@media(max-width:720px){section{grid-template-columns:repeat(2,1fr);gap:14px 8px}main:has(#e6:checked) section{grid-template-columns:1fr}a{font-size:14px}label{font-size:14px;padding:7px 12px}}
+</style>
+<main>
+<h1>Вася. Шесть характеров</h1>
+<p>Выберите эмоцию для сравнения. Нажмите на портрет, чтобы открыть весь лист.</p>
+<fieldset><legend>Эмоция</legend>
+<input name="mood" id="e0" type="radio"><label for="e0">Покой</label>
+<input name="mood" id="e1" type="radio"><label for="e1">Слушает</label>
+<input name="mood" id="e2" type="radio"><label for="e2">Думает</label>
+<input name="mood" id="e3" type="radio" checked><label for="e3">Сарказм</label>
+<input name="mood" id="e4" type="radio"><label for="e4">Смех</label>
+<input name="mood" id="e5" type="radio"><label for="e5">Злится</label>
+<input name="mood" id="e6" type="radio"><label for="e6">Все эмоции</label>
+</fieldset>
+<section>
+<a href="A.png"><span><img src="A.png" alt="Шесть эмоций Васи"></span><b>A</b>Хитрец</a>
+<a href="B.png"><span><img src="B.png" alt="Шесть эмоций Васи"></span><b>B</b>Ракета</a>
+<a href="C.png"><span><img src="C.png" alt="Шесть эмоций Васи"></span><b>C</b>Квадрат</a>
+<a href="D.png"><span><img src="D.png" alt="Шесть эмоций Васи"></span><b>D</b>Пружинка</a>
+<a href="E.png"><span><img src="E.png" alt="Шесть эмоций Васи"></span><b>E</b>Золотой зуб</a>
+<a href="F.png"><span><img src="F.png" alt="Шесть эмоций Васи"></span><b>F</b>Остряк</a>
+</section>
+</main>
+</html>

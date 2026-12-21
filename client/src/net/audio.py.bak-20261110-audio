@@ -1,0 +1,119 @@
+"""Звук для сетевого клиента до этапа client/02 (ALSA): огибающая downlink для рта и тестовый uplink.
+
+* `DownlinkMeter` — декодирует Opus от сервера и отдаёт уровень 0..1 раз в кадр (в темпе
+  воспроизведения), чтобы рот двигался по настоящей речи. Сам звук пока никуда не выводится.
+* `TestUplink` — вместо микрофона (его нет): синтетический «голос» 16 кГц, закодированный в Opus.
+
+Оба — только для одного соединения: при обрыве закрываются, на новом создаются заново (сброс
+состояния Opus по ТЗ client/03).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import sys
+from array import array
+from collections import deque
+from typing import Callable, Iterator
+
+import core.states  # noqa: F401  (путь к пакету protocol)
+from protocol.audio import UPLINK_SAMPLE_RATE, samples_per_frame
+from protocol.opus import OpusDecoder, OpusEncoder
+
+SILENCE_DB = -50.0   # ниже — рот закрыт
+LOUD_DB = -10.0      # выше — рот открыт полностью
+MAX_QUEUED_FRAMES = 50  # ~3 с при 60 мс; больше — сервер шлёт быстрее реального темпа, старое выкидываем
+
+
+def pcm_level(pcm: bytes) -> float:
+    """PCM int16 LE mono -> громкость 0..1 (RMS в дБFS, линейно между SILENCE_DB и LOUD_DB)."""
+    samples = array("h")
+    samples.frombytes(pcm[: len(pcm) // 2 * 2])
+    if not samples:
+        return 0.0
+    if sys.byteorder == "big":
+        samples.byteswap()
+    rms = math.sqrt(math.sumprod(samples, samples) / len(samples))
+    if rms < 1.0:
+        return 0.0
+    db = 20.0 * math.log10(rms / 32768.0)
+    return max(0.0, min(1.0, (db - SILENCE_DB) / (LOUD_DB - SILENCE_DB)))
+
+
+class DownlinkMeter:
+    def __init__(self, sample_rate: int, frame_ms: int,
+                 on_level: Callable[[float], None]) -> None:
+        self._decoder = OpusDecoder(sample_rate)
+        self._frame_s = frame_ms / 1000.0
+        self._on_level = on_level
+        self._levels: deque[float] = deque(maxlen=MAX_QUEUED_FRAMES)
+        self._wake = asyncio.Event()
+        self.frames = 0
+        self.bad_frames = 0
+
+    def feed(self, packet: bytes) -> bool:
+        """Один Opus-пакет. False — битый (пропущен)."""
+        try:
+            pcm = self._decoder.decode(packet)
+        except Exception:  # OpusError и ctypes-ошибки: пакет пропускаем, сессия жива
+            self.bad_frames += 1
+            return False
+        self.frames += 1
+        self._levels.append(pcm_level(pcm))
+        self._wake.set()
+        return True
+
+    def flush(self) -> None:
+        """tts stop / abort: недоигранное выкидываем, рот закрываем."""
+        self._levels.clear()
+        self._on_level(0.0)
+
+    async def run(self) -> None:
+        """Отдаёт по уровню на кадр, пока задачу не отменят."""
+        loop = asyncio.get_running_loop()
+        while True:
+            if not self._levels:
+                self._wake.clear()
+                await self._wake.wait()
+            due = loop.time()
+            while self._levels:
+                self._on_level(self._levels.popleft())
+                due += self._frame_s
+                await asyncio.sleep(max(0.0, due - loop.time()))
+            self._on_level(0.0)
+
+    def close(self) -> None:
+        self._levels.clear()
+        self._decoder.close()
+
+
+class TestUplink:
+    """Синтетическая «фраза» вместо микрофона: тон 180–260 Гц со слоговой огибающей, Opus 16 кГц."""
+
+    def __init__(self, frame_ms: int, sample_rate: int = UPLINK_SAMPLE_RATE) -> None:
+        self.frame_ms = frame_ms
+        self.sample_rate = sample_rate
+        self._encoder = OpusEncoder(sample_rate, frame_ms)
+        self._n = samples_per_frame(sample_rate, frame_ms)
+
+    def frames(self, duration_s: float) -> Iterator[tuple[bytes, float]]:
+        """(Opus-пакет, уровень 0..1) на каждый кадр фразы длиной duration_s."""
+        total = max(1, round(duration_s * 1000 / self.frame_ms))
+        phase = 0.0
+        for i in range(total):
+            t0 = i * self._n / self.sample_rate
+            env = 0.5 + 0.5 * math.sin(2 * math.pi * 4.0 * t0)          # ~4 слога в секунду
+            freq = 220.0 + 40.0 * math.sin(2 * math.pi * 0.7 * t0)
+            pcm = array("h", bytes(self._n * 2))
+            step = 2 * math.pi * freq / self.sample_rate
+            for k in range(self._n):
+                phase += step
+                pcm[k] = int(9000 * env * math.sin(phase))
+            if sys.byteorder == "big":
+                pcm.byteswap()
+            data = pcm.tobytes()
+            yield self._encoder.encode(data), pcm_level(data)
+
+    def close(self) -> None:
+        self._encoder.close()

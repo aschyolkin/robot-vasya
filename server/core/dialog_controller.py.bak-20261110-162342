@@ -1,0 +1,410 @@
+"""Диалог одной сессии: принимает сообщения/аудио клиента, ведёт конвейер ASR -> LLM -> TTS.
+
+Единственное место, где меняется ServerState. Транспорт абстрагирован (send_text/send_bytes),
+поэтому контроллер тестируется без сети. Ресурсы ограничены: один конвейер на сессию, PCM-буфер
+не длиннее max_utterance_s, частота кадров — token bucket. Аудио и текст пользователя в лог не пишутся.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import re
+from typing import Any, Awaitable, Callable
+
+from protocol import (Abort, Alert, ClientHello, Custom, Direction, Listen, ListenMode,
+                      ListenState, Llm, Mcp, ProtocolError, Stt, Tts, TtsState, Unknown, decode,
+                      encode)
+from protocol.audio import (DOWNLINK_SAMPLE_RATE, MAX_OPUS_PACKET_BYTES, UPLINK_SAMPLE_RATE)
+
+from ..mcp.device_client import DeviceMcpClient, McpCallError
+from ..protocol.opus import OpusDecoder, OpusEncoder, OpusError
+from ..protocol.xiaozhi_v1 import CLOSE_BAD_DATA, CLOSE_POLICY
+from ..services.providers import EMOTIONS, Providers, Reply, ToolResultForLlm
+from ..tools.registry import PendingConfirmation, ToolCall, ToolContext, ToolRegistry
+from .config import Settings
+from .state_machine import ServerEvent, ServerState, next_state
+
+log = logging.getLogger(__name__)
+
+SendText = Callable[[str], Awaitable[None]]
+SendBytes = Callable[[bytes], Awaitable[None]]
+
+EMPTY_REPLY = Reply("confused", ["Не расслышал. Повтори, только внятно."])
+ERROR_ALERT = ("Ошибка", "Сервер не смог ответить, попробуй ещё раз", "sad")
+CANCELLED_REPLY = Reply("bored", ["Ну и ладно. Отменил."])
+EXPIRED_REPLY = Reply("confused", ["Подтверждать уже нечего: время вышло. Попроси ещё раз."])
+MAX_CALLS_PER_ROUND = 4
+
+_YES = frozenset({"да", "подтверждаю", "давай", "конечно", "ага", "угу", "выполняй", "согласен"})
+_NO = frozenset({"нет", "отмена", "отмени", "не", "стоп", "отбой"})
+_WORD_RE = re.compile(r"[а-яёa-z]+")
+
+
+def yes_or_no(text: str) -> bool | None:
+    """Ответ пользователя на подтверждение: True — да, False — нет, None — это новая просьба.
+    Решает код по словам пользователя, а не LLM (ТЗ server/06 «Confirmation policy»)."""
+    words = [w for w in _WORD_RE.findall(text.lower()) if w not in ("вася", "васька")]
+    if not words or len(words) > 4:
+        return None
+    if words[0] in _NO or "нет" in words:
+        return False
+    if words[0] in _YES:
+        return True
+    return None
+
+
+class SessionClose(Exception):
+    """Сессию нужно закрыть с этим кодом WebSocket."""
+
+    def __init__(self, code: int, reason: str) -> None:
+        super().__init__(reason)
+        self.code, self.reason = code, reason
+
+
+class DialogController:
+    def __init__(self, session_id: str, hello: ClientHello, providers: Providers,
+                 settings: Settings, send_text: SendText, send_bytes: SendBytes,
+                 clock: Callable[[], float] = time.monotonic, *,
+                 tools: ToolRegistry | None = None,
+                 server_info: Callable[[], dict[str, Any]] | None = None) -> None:
+        self.session_id = session_id
+        self.providers = providers
+        self.settings = settings
+        self._send_text, self._send_bytes = send_text, send_bytes
+        self._clock = clock
+        self.state = ServerState.IDLE
+        self.mode = ListenMode.MANUAL
+        self.frame_ms = hello.audio_params.frame_duration
+        self.created_at = clock()
+        self.last_activity = self.created_at
+        self.request_id = 0
+        self.stats = {"audio_in": 0, "audio_dropped": 0, "bad_frames": 0, "bad_messages": 0,
+                      "audio_out": 0}
+        self._decoder: OpusDecoder | None = OpusDecoder(UPLINK_SAMPLE_RATE)
+        self._encoder: OpusEncoder | None = OpusEncoder(DOWNLINK_SAMPLE_RATE, self.frame_ms)
+        self._pcm = bytearray()
+        self._pcm_limit = int(UPLINK_SAMPLE_RATE * 2 * settings.max_utterance_s)
+        self._bad_in_row = 0
+        self._tokens = float(settings.frame_burst)
+        self._tokens_at = clock()
+        self._task: asyncio.Task[None] | None = None
+        self._speaking = False   # отправлен tts start без tts stop
+        # инструменты (server/06)
+        self.tools = tools
+        self._server_info = server_info or (lambda: {})
+        self.device: DeviceMcpClient | None = None
+        if hello.features.get("mcp") is True:
+            self.device = DeviceMcpClient(self._send_mcp, timeout_s=settings.mcp_timeout_s)
+        self._mcp_task: asyncio.Task[None] | None = None
+        self._pending: PendingConfirmation | None = None
+        self._pending_text = ""
+
+    def start(self) -> None:
+        """После server hello: MCP-рукопожатие с приставкой (если она его заявила)."""
+        if self.device is not None:
+            self._mcp_task = asyncio.create_task(self._mcp_init(),
+                                                 name=f"mcp-init-{self.session_id}")
+
+    async def _mcp_init(self) -> None:
+        try:
+            await self.device.start()
+        except McpCallError as exc:
+            log.warning("сессия %s: MCP устройства недоступен (%s): %s", self.session_id, exc.code,
+                        exc.message)
+
+    async def _send_mcp(self, payload: dict[str, Any]) -> None:
+        await self._send(Mcp(self.session_id, payload))
+
+    # --- состояние ----------------------------------------------------------------------------
+
+    def _go(self, event: ServerEvent) -> None:
+        new = next_state(self.state, event)
+        if new is not self.state:
+            log.debug("сессия %s: %s -> %s (%s)", self.session_id, self.state.value, new.value,
+                      event.value)
+        self.state = new
+
+    @property
+    def busy(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    # --- вход от клиента ----------------------------------------------------------------------
+
+    async def handle_text(self, raw: str) -> None:
+        self.last_activity = self._clock()
+        try:
+            msg = decode(raw, Direction.CLIENT_TO_SERVER)
+        except ProtocolError as exc:
+            self.stats["bad_messages"] += 1
+            log.warning("сессия %s: битое сообщение: %s", self.session_id, exc)
+            return
+        if isinstance(msg, Unknown):
+            log.warning("сессия %s: неподдерживаемый тип %r — игнор", self.session_id, msg.type)
+            return
+        if isinstance(msg, ClientHello):
+            log.warning("сессия %s: повторный hello — игнор", self.session_id)
+            return
+        if msg.session_id != self.session_id:
+            log.warning("сессия %s: чужой session_id в %s — игнор", self.session_id, msg.type)
+            return
+        if isinstance(msg, Listen):
+            await self._on_listen(msg)
+        elif isinstance(msg, Abort):
+            await self.abort(msg.reason or "client")
+        elif isinstance(msg, Mcp):
+            if self.device is not None:
+                self.device.handle(msg.payload)
+            else:
+                log.warning("сессия %s: mcp от клиента без features.mcp — игнор", self.session_id)
+        elif isinstance(msg, Custom):
+            log.debug("сессия %s: custom от клиента не обрабатывается", self.session_id)
+
+    async def _on_listen(self, msg: Listen) -> None:
+        if msg.state is ListenState.START:
+            if self.state is not ServerState.IDLE:
+                log.warning("сессия %s: listen start в %s — игнор", self.session_id,
+                            self.state.value)
+                return
+            self.mode = msg.mode or ListenMode.MANUAL
+            self._pcm.clear()
+            self._go(ServerEvent.LISTEN_START)
+        elif msg.state is ListenState.STOP:
+            if self.state is ServerState.LISTENING:
+                self._finish_utterance()
+        elif msg.state is ListenState.DETECT:
+            log.info("сессия %s: listen detect (wake word выключен до этапа 04)", self.session_id)
+
+    def handle_audio(self, packet: bytes) -> None:
+        """Один Opus-пакет. SessionClose — нарушение лимитов (вызывающий закрывает соединение)."""
+        now = self._clock()
+        self.last_activity = now
+        if len(packet) > MAX_OPUS_PACKET_BYTES:
+            raise SessionClose(CLOSE_POLICY, "opus packet too large")
+        self._tokens = min(float(self.settings.frame_burst),
+                           self._tokens + (now - self._tokens_at) * self.settings.max_frames_per_s)
+        self._tokens_at = now
+        if self._tokens < 1.0:
+            raise SessionClose(CLOSE_POLICY, "audio frame rate limit")
+        self._tokens -= 1.0
+        if self.state is not ServerState.LISTENING:
+            self.stats["audio_dropped"] += 1   # как upstream: uplink вне LISTENING отбрасывается
+            return
+        try:
+            pcm = self._decoder.decode(packet) if self._decoder else b""
+        except OpusError:
+            self.stats["bad_frames"] += 1
+            self._bad_in_row += 1
+            if self._bad_in_row >= self.settings.max_bad_frames:
+                raise SessionClose(CLOSE_BAD_DATA, "too many invalid opus frames") from None
+            return
+        self._bad_in_row = 0
+        self.stats["audio_in"] += 1
+        room = self._pcm_limit - len(self._pcm)
+        self._pcm += pcm[:max(0, room)]
+        if len(pcm) >= room:
+            log.info("сессия %s: фраза длиннее %.0f с — завершаю приём", self.session_id,
+                     self.settings.max_utterance_s)
+            self._finish_utterance()
+
+    def _finish_utterance(self) -> None:
+        pcm = bytes(self._pcm)
+        self._pcm.clear()   # сырое аудио не храним дольше, чем нужно ASR
+        self._go(ServerEvent.LISTEN_STOP)
+        self.request_id += 1
+        self._task = asyncio.create_task(self._pipeline(pcm, self.request_id),
+                                         name=f"dialog-{self.session_id}-{self.request_id}")
+
+    # --- конвейер -------------------------------------------------------------------------------
+
+    async def _call(self, coro: Awaitable):
+        return await asyncio.wait_for(coro, self.settings.provider_timeout_s)
+
+    async def _pipeline(self, pcm: bytes, request_id: int) -> None:
+        stage = "asr"
+        try:
+            text = await self._call(self.providers.asr.transcribe(pcm, UPLINK_SAMPLE_RATE))
+            del pcm
+            text = (text or "").strip()
+            log.info("сессия %s/%d: распознано %d символов", self.session_id, request_id,
+                     len(text))
+            if text:
+                await self._send(Stt(self.session_id, text))
+            self._go(ServerEvent.TRANSCRIBED)
+            stage = "llm"
+            reply = await self._think(text, request_id) if text else EMPTY_REPLY
+            sentences = [s.strip() for s in reply.sentences if s and s.strip()]
+            emotion = reply.emotion if reply.emotion in EMOTIONS else "neutral"
+            self._go(ServerEvent.ANSWERED)
+            await self._send(Llm(self.session_id, emotion))
+            stage = "tts"
+            for sentence in sentences:
+                pcm_out = await self._call(self.providers.tts.synthesize(sentence))
+                if self.providers.tts.sample_rate != DOWNLINK_SAMPLE_RATE:
+                    raise RuntimeError("TTS не в 24 кГц (ресемплинг — этап server/03)")
+                if not self._speaking:
+                    await self._send(Tts(self.session_id, TtsState.START))
+                    self._speaking = True
+                    self._go(ServerEvent.TTS_START)
+                await self._send(Tts(self.session_id, TtsState.SENTENCE_START, sentence))
+                await self._stream(pcm_out)
+            await self._end_speaking()
+            self._go(ServerEvent.TTS_DONE)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — сбой провайдера не роняет сессию
+            # текст исключения провайдера может содержать пользовательские данные — только тип
+            log.error("сессия %s/%d: сбой на этапе %s: %s", self.session_id, request_id, stage,
+                      exc.__class__.__name__)
+            await self._fail()
+
+    # --- LLM и инструменты ------------------------------------------------------------------------
+
+    def _tool_ctx(self, request_id: int) -> ToolContext:
+        device_tools = []
+        if self.tools is not None and self.device is not None:
+            probe = ToolContext(self.session_id, "", self.device)
+            device_tools = [t.name for t in self.tools.visible(probe) if t.audit_category == "device"]
+        info = {"server": self._server_info(),
+                "assistant": {"state": self.state.value, "listen_mode": self.mode.value,
+                              "device_mcp": bool(self.device and self.device.ready),
+                              "device_tools": device_tools}}
+        return ToolContext(self.session_id, f"{self.session_id}/{request_id}", self.device, info)
+
+    async def _think(self, text: str, request_id: int) -> Reply:
+        """LLM с инструментами: до max_tool_rounds шагов «LLM просит вызов -> реестр -> LLM»."""
+        llm = self.providers.llm
+        ctx = self._tool_ctx(request_id)
+        pending, self._pending = self._pending, None
+        if pending is not None and self.tools is not None:
+            answer = yes_or_no(text)
+            confirmed = self.tools.take_confirmation(self.session_id, pending.id)
+            if answer is False:
+                log.info("сессия %s/%d: действие %s отменено пользователем", self.session_id,
+                         request_id, pending.tool)
+                return CANCELLED_REPLY
+            if answer is True:
+                if confirmed is None:
+                    return EXPIRED_REPLY
+                self._go(ServerEvent.TOOL_CALL)
+                outcome = await self.tools.invoke(
+                    ToolCall(f"confirm-{confirmed.id}", confirmed.tool, confirmed.arguments), ctx,
+                    confirmed=confirmed)
+                self._go(ServerEvent.TOOL_DONE)
+                result = ToolResultForLlm(outcome.call_id, outcome.name, outcome.ok, outcome.content)
+                reply = await self._call(llm.answer(self._pending_text, tools=[],
+                                                    tool_results=[result]))
+                return Reply(reply.emotion, reply.sentences)
+            # не «да» и не «нет» — новая просьба, ожидавшее действие забыто
+        schemas = self.tools.schemas(ctx) if self.tools is not None else []
+        results: list[ToolResultForLlm] = []
+        for _ in range(self.settings.max_tool_rounds):
+            reply = await self._call(llm.answer(text, tools=schemas, tool_results=results))
+            if not reply.tool_calls or not schemas:
+                return Reply(reply.emotion, reply.sentences)
+            self._go(ServerEvent.TOOL_CALL)
+            for req in reply.tool_calls[:MAX_CALLS_PER_ROUND]:
+                outcome = await self.tools.invoke(ToolCall(req.id, req.name, req.arguments), ctx)
+                if outcome.status == "confirmation_required" and outcome.pending is not None:
+                    self._go(ServerEvent.TOOL_DONE)
+                    self._pending, self._pending_text = outcome.pending, text
+                    return Reply("curious", [f"{outcome.pending.prompt} Скажи «да» или «нет»."])
+                results.append(ToolResultForLlm(outcome.call_id, outcome.name, outcome.ok,
+                                                outcome.content))
+            self._go(ServerEvent.TOOL_DONE)
+        # шаги кончились — просим ответ без инструментов
+        reply = await self._call(llm.answer(text, tools=[], tool_results=results))
+        return Reply(reply.emotion, reply.sentences)
+
+    async def _stream(self, pcm: bytes) -> None:
+        """PCM 24 кГц -> Opus-кадры frame_ms, в реальном темпе (с предбуфером) или сразу."""
+        enc = self._encoder
+        if enc is None:
+            return
+        frame = enc.frame_bytes
+        if len(pcm) % frame:
+            pcm += b"\0" * (frame - len(pcm) % frame)
+        started = self._clock()
+        step = self.frame_ms / 1000
+        for i in range(len(pcm) // frame):
+            await self._send_bytes(enc.encode(pcm[i * frame:(i + 1) * frame]))
+            self.stats["audio_out"] += 1
+            if self.settings.tts_realtime:
+                ahead = started + (i + 1 - self.settings.tts_prebuffer_frames) * step - self._clock()
+                if ahead > 0:
+                    await asyncio.sleep(ahead)
+            else:
+                await asyncio.sleep(0)
+
+    async def _end_speaking(self) -> None:
+        if not self._speaking:
+            # клиент ждёт ответа в THINKING: пара start/stop возвращает его в IDLE
+            await self._send(Tts(self.session_id, TtsState.START))
+        await self._send(Tts(self.session_id, TtsState.STOP))
+        self._speaking = False
+
+    async def _fail(self) -> None:
+        self._go(ServerEvent.FAIL)
+        try:
+            await self._send(Alert(self.session_id, *ERROR_ALERT))
+            await self._end_speaking()
+        finally:
+            self._go(ServerEvent.RECOVER)
+
+    async def _send(self, message) -> None:
+        await self._send_text(encode(message))
+
+    # --- отмена и закрытие ------------------------------------------------------------------------
+
+    async def _cancel_task(self) -> None:
+        task, self._task = self._task, None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001
+                log.exception("сессия %s: ошибка при отмене конвейера", self.session_id)
+
+    async def abort(self, reason: str) -> None:
+        was = self.state
+        await self._cancel_task()
+        self._pcm.clear()
+        if was is ServerState.DISCONNECTED:
+            return
+        self._go(ServerEvent.ABORT)
+        self._forget_confirmation()
+        log.info("сессия %s: abort (%s) в %s", self.session_id, reason[:32], was.value)
+        if self._speaking:
+            self._speaking = False
+            await self._send(Tts(self.session_id, TtsState.STOP))   # как upstream
+
+    async def close(self) -> None:
+        """Обрыв/закрытие: отменить задачи, очистить буферы, освободить Opus. Повторно — безопасно."""
+        self._go(ServerEvent.DISCONNECT)
+        self._forget_confirmation()
+        if self.device is not None:
+            self.device.close()
+        mcp_task, self._mcp_task = self._mcp_task, None
+        if mcp_task is not None and not mcp_task.done():
+            mcp_task.cancel()
+            await asyncio.gather(mcp_task, return_exceptions=True)
+        await self._cancel_task()
+        self._pcm.clear()
+        self._speaking = False
+        for codec in (self._decoder, self._encoder):
+            if codec is not None:
+                codec.close()
+        self._decoder = self._encoder = None
+
+    def _forget_confirmation(self) -> None:
+        self._pending, self._pending_text = None, ""
+        if self.tools is not None:
+            self.tools.drop_confirmations(self.session_id)
+
+    async def wait_idle(self) -> None:
+        """Для тестов: дождаться завершения текущего конвейера."""
+        if self._task is not None:
+            await asyncio.shield(self._task)

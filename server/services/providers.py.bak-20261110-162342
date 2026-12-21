@@ -1,0 +1,90 @@
+"""Интерфейсы провайдеров ASR / LLM / TTS. Реальные реализации — в server/providers/ (этапы 02, 03, 05).
+
+Провайдер только возвращает результат: состояние сессии меняет DialogController. Ошибка провайдера —
+исключение (любое): контроллер сообщит клиенту alert и останется работоспособным.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+# Эмоции, которые понимает лицо клиента (client/src/face/adapter.py: EMOTIONS).
+EMOTIONS = frozenset({
+    "neutral", "happy", "laugh", "sarcastic", "smug", "thinking", "curious", "surprised",
+    "confused", "insight", "angry", "irritated", "disgust", "sad", "disappointed", "tired",
+    "bored", "sleep", "alert", "error",
+})
+
+
+@dataclass(frozen=True)
+class ToolRequest:
+    """LLM просит вызвать инструмент (function calling). Ничему здесь не доверяем — проверяет реестр."""
+    id: str
+    name: str
+    arguments: Any
+
+
+@dataclass(frozen=True)
+class ToolResultForLlm:
+    """Результат вызова, который возвращается LLM для следующего шага."""
+    call_id: str
+    name: str
+    ok: bool
+    content: str
+
+
+@dataclass(frozen=True)
+class Reply:
+    """Ответ LLM: эмоция для лица и предложения для TTS/субтитров — или просьба вызвать инструменты."""
+    emotion: str
+    sentences: list[str] = field(default_factory=list)
+    tool_calls: list[ToolRequest] = field(default_factory=list)
+
+
+class AsrProvider(Protocol):
+    name: str
+
+    async def transcribe(self, pcm: bytes, sample_rate: int) -> str:
+        """PCM int16 mono -> текст (пустая строка — ничего не распознано)."""
+
+    async def ready(self) -> bool:
+        """Готов ли провайдер (модель загружена, сервис отвечает). Без секретов и путей."""
+
+
+class LlmProvider(Protocol):
+    name: str
+
+    async def answer(self, text: str, *, tools: list[dict[str, Any]] | None = None,
+                     tool_results: list[ToolResultForLlm] | None = None) -> Reply:
+        """Ответ на реплику пользователя. tools — схемы разрешённых инструментов (function calling);
+        tool_results — результаты уже выполненных вызовов этого же запроса. Если tools пуст —
+        ответ должен быть текстом, без tool_calls."""
+
+    async def ready(self) -> bool: ...
+
+
+class TtsProvider(Protocol):
+    name: str
+    sample_rate: int
+
+    async def synthesize(self, text: str) -> bytes:
+        """Текст -> PCM int16 mono с частотой self.sample_rate."""
+
+    async def ready(self) -> bool: ...
+
+
+@dataclass
+class Providers:
+    asr: AsrProvider
+    llm: LlmProvider
+    tts: TtsProvider
+
+    async def readiness(self) -> dict[str, bool]:
+        result = {}
+        for kind in ("asr", "llm", "tts"):
+            try:
+                result[kind] = bool(await getattr(self, kind).ready())
+            except Exception:  # noqa: BLE001 — проверка готовности не должна ронять API
+                result[kind] = False
+        return result

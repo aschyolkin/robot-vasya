@@ -1,0 +1,170 @@
+"""LLM-провайдер DeepSeek (ТЗ server/05): OpenAI-совместимый Chat Completions через httpx.
+
+Сверено с документацией api-docs.deepseek.com 2026-11-10: POST {base}/chat/completions, модели
+deepseek-flash / deepseek-v4-pro, reasoning_effort none|low|high|max (none — без рассуждений: быстрее,
+и не нужно возвращать reasoning_content в цикле инструментов), tools — function calling,
+response_format json_object (слово «json» и пример — в системном промпте).
+
+Ответ модели — JSON {"emotion", "sentences"} (Pydantic). Команды — только через tool_calls: свободный
+текст никогда не разбирается как команда. Ошибки: одна повторная попытка на 429/5xx/таймаут/сеть,
+400/401/402/403/422 — сразу ошибка. В лог — только код и тип, без ключа, промпта и текста пользователя.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+import httpx
+from pydantic import BaseModel, Field, ValidationError
+
+from ..services.providers import EMOTIONS, Reply, ToolRequest, ToolResultForLlm, Turn
+
+log = logging.getLogger(__name__)
+
+PROMPT_FILE = Path(__file__).resolve().parent.parent / "prompts" / "vasya_system.md"
+RETRY_STATUS = {429, 500, 502, 503, 504}
+MAX_SENTENCES = 6
+MAX_SENTENCE_CHARS = 400
+
+
+class LlmError(RuntimeError):
+    """Ошибка DeepSeek без подробностей ответа (там могут быть данные запроса)."""
+
+
+class LlmJson(BaseModel):
+    emotion: str = "neutral"
+    sentences: list[Any] = Field(default_factory=list)    # не-строки отбрасываются ниже
+
+
+def parse_content(content: str | None) -> Reply:
+    """content модели -> Reply. Битый JSON — речь как есть (это не команда), эмоция neutral."""
+    text = (content or "").strip()
+    if not text:
+        raise LlmError("пустой ответ модели")
+    try:
+        data = LlmJson.model_validate_json(text)
+    except ValidationError:
+        log.warning("DeepSeek: ответ не по схеме JSON — озвучиваю как текст")
+        if text.startswith("{"):
+            raise LlmError("ответ модели не по схеме") from None
+        return Reply("neutral", [text[:MAX_SENTENCE_CHARS]])
+    emotion = data.emotion if data.emotion in EMOTIONS else "neutral"
+    sentences = [s.strip()[:MAX_SENTENCE_CHARS] for s in data.sentences
+                 if isinstance(s, str) and s.strip()][:MAX_SENTENCES]
+    if not sentences:
+        raise LlmError("в ответе нет предложений")
+    return Reply(emotion, sentences)
+
+
+class DeepSeekLlm:
+    name = "deepseek"
+
+    def __init__(self, api_key: str, model: str, *, base_url: str = "https://api.deepseek.com",
+                 effort: str = "none", max_tokens: int = 600, temperature: float = 1.1,
+                 timeout_s: float = 30.0, system_prompt: str | None = None,
+                 transport: httpx.AsyncBaseTransport | None = None,
+                 retry_delay_s: float = 1.0) -> None:
+        if not api_key or not model:
+            raise SystemExit("DeepSeek: нужны DEEPSEEK_API_KEY и DEEPSEEK_MODEL")
+        self.model, self.effort = model, effort
+        self.max_tokens, self.temperature = max_tokens, temperature
+        self.retry_delay_s = retry_delay_s
+        self.system_prompt = system_prompt if system_prompt is not None else \
+            PROMPT_FILE.read_text(encoding="utf-8")
+        self._client = httpx.AsyncClient(
+            base_url=base_url.rstrip("/"), transport=transport, follow_redirects=False,
+            timeout=httpx.Timeout(timeout_s, connect=5.0),
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
+        self.usage = {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "cache_hit_tokens": 0}
+
+    # --- сообщения ----------------------------------------------------------------------------
+
+    def messages(self, text: str, history: list[Turn] | None,
+                 tool_results: list[ToolResultForLlm] | None) -> list[dict[str, Any]]:
+        msgs: list[dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
+        for turn in history or []:
+            msgs.append({"role": "user", "content": turn.user})
+            msgs.append({"role": "assistant", "content": json.dumps(
+                {"emotion": "neutral", "sentences": [turn.assistant]}, ensure_ascii=False)})
+        msgs.append({"role": "user", "content": text})
+        # каждый выполненный вызов: assistant с этим tool_call -> tool с результатом
+        for r in tool_results or []:
+            msgs.append({"role": "assistant", "content": None, "tool_calls": [{
+                "id": r.call_id, "type": "function",
+                "function": {"name": r.name, "arguments": r.arguments}}]})
+            msgs.append({"role": "tool", "tool_call_id": r.call_id,
+                         "content": json.dumps({"ok": r.ok, "result": r.content}, ensure_ascii=False)})
+        return msgs
+
+    def body(self, text: str, tools: list[dict[str, Any]] | None,
+             tool_results: list[ToolResultForLlm] | None, history: list[Turn] | None) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "model": self.model, "messages": self.messages(text, history, tool_results),
+            "max_tokens": self.max_tokens, "temperature": self.temperature,
+            "reasoning_effort": self.effort, "response_format": {"type": "json_object"},
+            "stream": False}
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        return body
+
+    # --- HTTP ---------------------------------------------------------------------------------
+
+    async def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+        for attempt in (1, 2):
+            try:
+                resp = await self._client.post("/chat/completions", json=body)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                log.warning("DeepSeek: %s (попытка %d)", exc.__class__.__name__, attempt)
+                if attempt == 2:
+                    raise LlmError(f"сеть: {exc.__class__.__name__}") from None
+            else:
+                if resp.status_code == 200:
+                    try:
+                        return resp.json()
+                    except ValueError:
+                        raise LlmError("ответ не JSON") from None
+                log.warning("DeepSeek: HTTP %d (попытка %d)", resp.status_code, attempt)
+                if resp.status_code not in RETRY_STATUS or attempt == 2:
+                    raise LlmError(f"HTTP {resp.status_code}")
+            await asyncio.sleep(self.retry_delay_s)
+        raise LlmError("недостижимо")
+
+    async def answer(self, text: str, *, tools: list[dict[str, Any]] | None = None,
+                     tool_results: list[ToolResultForLlm] | None = None,
+                     history: list[Turn] | None = None) -> Reply:
+        data = await self._post(self.body(text, tools, tool_results, history))
+        self._count(data.get("usage") or {})
+        try:
+            message = data["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError):
+            raise LlmError("ответ без choices") from None
+        calls = message.get("tool_calls") or []
+        if calls and tools:
+            requests = []
+            for c in calls:
+                fn = c.get("function") or {}
+                try:
+                    args: Any = json.loads(fn.get("arguments") or "{}")
+                except ValueError:
+                    args = fn.get("arguments")        # реестр отклонит: аргументы не объект
+                requests.append(ToolRequest(str(c.get("id", "")), str(fn.get("name", "")), args))
+            return Reply("thinking", [], requests)
+        return parse_content(message.get("content"))
+
+    def _count(self, usage: dict[str, Any]) -> None:
+        self.usage["requests"] += 1
+        self.usage["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
+        self.usage["completion_tokens"] += int(usage.get("completion_tokens") or 0)
+        self.usage["cache_hit_tokens"] += int(usage.get("prompt_cache_hit_tokens") or 0)
+
+    async def ready(self) -> bool:
+        """Без запроса к API на каждый health-check (платно/лимиты): ключ и модель заданы."""
+        return True
+
+    async def close(self) -> None:
+        await self._client.aclose()

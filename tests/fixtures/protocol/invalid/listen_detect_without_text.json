@@ -1,0 +1,4 @@
+{
+  "direction": "c2s",
+  "raw": "{\"session_id\": \"sess-0001\", \"type\": \"listen\", \"state\": \"detect\"}"
+}

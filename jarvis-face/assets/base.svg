@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <defs>
+    <linearGradient id="shell" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#aeb2b5"/>
+      <stop offset="0.48" stop-color="#858a8e"/>
+      <stop offset="1" stop-color="#656b70"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#92989c"/>
+      <stop offset="1" stop-color="#555d62"/>
+    </linearGradient>
+    <linearGradient id="antenna" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d3d7d9"/>
+      <stop offset="1" stop-color="#62696e"/>
+    </linearGradient>
+    <radialGradient id="orb" cx="32%" cy="24%" r="75%">
+      <stop offset="0" stop-color="#a8ffff"/>
+      <stop offset="0.28" stop-color="#28e7ef"/>
+      <stop offset="1" stop-color="#008c9b"/>
+    </radialGradient>
+    <linearGradient id="glint" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="cyanGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="1280" height="720" fill="#020506"/>
+
+  <!-- antenna -->
+  <path d="M607 202 L625 123 L655 123 L673 202 Z" fill="url(#antenna)" stroke="#171c1f" stroke-width="12" stroke-linejoin="round"/>
+  <path d="M623 193 L638 128 L647 128 L660 193 Z" fill="#d6d9db" opacity="0.28"/>
+  <circle cx="640" cy="91" r="55" fill="#030708" stroke="#101719" stroke-width="13"/>
+  <circle cx="640" cy="91" r="47" fill="url(#orb)" stroke="#00dce8" stroke-width="5" filter="url(#cyanGlow)"/>
+  <path d="M612 67 Q629 43 656 53" fill="none" stroke="#e8ffff" stroke-width="9" stroke-linecap="round" opacity="0.9"/>
+  <path d="M605 116 Q640 139 675 116" fill="none" stroke="#006f7c" stroke-width="5" opacity="0.55"/>
+
+  <!-- side modules -->
+  <rect x="228" y="324" width="105" height="184" rx="13" fill="#11191c" stroke="#080c0e" stroke-width="12"/>
+  <rect x="237" y="333" width="88" height="166" rx="8" fill="url(#panel)" stroke="#252d31" stroke-width="5"/>
+  <rect x="247" y="382" width="22" height="72" rx="10" fill="#00e5ef" filter="url(#cyanGlow)"/>
+  <rect x="273" y="342" width="42" height="18" rx="3" fill="#c5c9cb" opacity="0.45"/>
+  <rect x="947" y="324" width="105" height="184" rx="13" fill="#11191c" stroke="#080c0e" stroke-width="12"/>
+  <rect x="955" y="333" width="88" height="166" rx="8" fill="url(#panel)" stroke="#252d31" stroke-width="5"/>
+  <rect x="1011" y="382" width="22" height="72" rx="10" fill="#00e5ef" filter="url(#cyanGlow)"/>
+  <rect x="965" y="342" width="42" height="18" rx="3" fill="#c5c9cb" opacity="0.45"/>
+
+  <!-- main head shell -->
+  <rect x="282" y="190" width="716" height="390" rx="18" fill="#05090b" stroke="#101719" stroke-width="16"/>
+  <rect x="290" y="198" width="700" height="374" rx="12" fill="url(#shell)" stroke="#00dce8" stroke-width="7"/>
+  <path d="M302 210 H972 V560 H302 Z" fill="none" stroke="#d4faff" stroke-opacity="0.16" stroke-width="3"/>
+  <path d="M302 210 L450 210 L365 300 L302 365 Z" fill="#ffffff" opacity="0.19"/>
+  <path d="M302 210 L410 210 L302 325 Z" fill="url(#glint)" opacity="0.55"/>
+  <path d="M845 201 H988 V570 H825 Q920 410 845 201 Z" fill="#1b2428" opacity="0.22"/>
+
+  <!-- jaw plate; face features are drawn by pygame over this base -->
+  <path d="M290 430 L402 430 L478 505 L802 505 L878 430 L990 430 L990 572 L290 572 Z" fill="#8a9094" opacity="0.12"/>
+  <path d="M290 430 L402 430 L478 505 L802 505 L878 430 L990 430" fill="none" stroke="#101619" stroke-width="13" stroke-linejoin="round"/>
+  <path d="M302 444 L407 444 L483 517 L797 517 L873 444 L978 444" fill="none" stroke="#c4c9cc" stroke-opacity="0.16" stroke-width="3"/>
+
+  <!-- neck and upper torso -->
+  <path d="M552 578 H728 V633 H552 Z" fill="url(#panel)" stroke="#101719" stroke-width="12"/>
+  <path d="M568 590 H712 V621 H568 Z" fill="#aeb4b7" opacity="0.35"/>
+  <rect x="594" y="598" width="92" height="13" rx="6" fill="#00e5ef" filter="url(#cyanGlow)"/>
+  <path d="M500 637 H780 V682 H500 Z" fill="#11191c" stroke="#090e10" stroke-width="12"/>
+  <path d="M510 645 H770 V720 H510 Z" fill="url(#panel)" stroke="#222b2f" stroke-width="6"/>
+  <path d="M540 657 H740" stroke="#00dce8" stroke-width="10" stroke-linecap="round" filter="url(#cyanGlow)"/>
+  <path d="M440 720 Q455 640 535 640" fill="none" stroke="#101719" stroke-width="18"/>
+  <path d="M840 720 Q825 640 745 640" fill="none" stroke="#101719" stroke-width="18"/>
+  <path d="M447 720 Q462 654 527 654" fill="none" stroke="#00cbd8" stroke-width="5" opacity="0.8"/>
+  <path d="M833 720 Q818 654 753 654" fill="none" stroke="#00cbd8" stroke-width="5" opacity="0.8"/>
+</svg>

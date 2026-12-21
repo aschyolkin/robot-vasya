@@ -1,0 +1,105 @@
+"""VAD для режима «без кнопки» (ТЗ server/04): Silero VAD через sherpa-onnx, один backend.
+
+Один детектор на сессию (модель 0,6 МБ, ~0,5 % одного ядра на поток). На вход — PCM int16 16 кГц после
+Opus-декодера, на выход — законченные фразы (речь + пауза тишины) и признак «сейчас говорят».
+Буфер ограничен: фраза не длиннее max_speech_s, внутри детектора — не больше buffer_s звука.
+Аудио никуда не пишется.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Protocol
+
+SAMPLE_RATE = 16000
+
+
+class Vad(Protocol):
+    def accept(self, pcm: bytes) -> list[bytes]:
+        """Очередной кусок PCM int16 LE mono 16 кГц -> законченные фразы (обычно пусто)."""
+
+    @property
+    def speech(self) -> bool:
+        """Сейчас идёт речь (фраза ещё не закончена)."""
+
+    def reset(self) -> None:
+        """Выбросить накопленное (после abort, mute)."""
+
+
+@dataclass(frozen=True)
+class VadConfig:
+    model: Path
+    threshold: float = 0.5
+    silence_ms: int = 700          # столько тишины завершает фразу
+    min_speech_ms: int = 250       # короче — не речь (щелчки, стук)
+    max_speech_s: float = 25.0
+    buffer_s: float = 30.0
+
+
+class SherpaVad:
+    def __init__(self, cfg: VadConfig) -> None:
+        import numpy as np
+        import sherpa_onnx
+        self._np = np
+        c = sherpa_onnx.VadModelConfig()
+        c.silero_vad.model = str(cfg.model)
+        c.silero_vad.threshold = cfg.threshold
+        c.silero_vad.min_silence_duration = cfg.silence_ms / 1000
+        c.silero_vad.min_speech_duration = cfg.min_speech_ms / 1000
+        c.silero_vad.max_speech_duration = cfg.max_speech_s
+        c.sample_rate = SAMPLE_RATE
+        c.num_threads = 1
+        self._vad = sherpa_onnx.VoiceActivityDetector(c, buffer_size_in_seconds=cfg.buffer_s)
+
+    def accept(self, pcm: bytes) -> list[bytes]:
+        np = self._np
+        self._vad.accept_waveform(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0)
+        out = []
+        while not self._vad.empty():
+            samples = np.asarray(self._vad.front.samples, dtype=np.float32)
+            out.append((np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2").tobytes())
+            self._vad.pop()
+        return out
+
+    @property
+    def speech(self) -> bool:
+        return bool(self._vad.is_speech_detected())
+
+    def reset(self) -> None:
+        self._vad.reset()
+
+
+def build_vad_factory(model: str, *, threshold: float = 0.5, silence_ms: int = 700,
+                      max_speech_s: float = 25.0) -> Callable[[], Vad] | None:
+    """Фабрика детекторов (по одному на сессию) или None, если VAD не настроен/не установлен."""
+    if not model:
+        return None
+    path = Path(model)
+    if not path.is_file():
+        raise SystemExit("VASYA_VAD_MODEL: файл модели не найден")
+    try:
+        import sherpa_onnx  # noqa: F401
+    except ImportError:
+        raise SystemExit("VASYA_VAD_MODEL задан, но пакет sherpa-onnx не установлен") from None
+    cfg = VadConfig(path, threshold=threshold, silence_ms=silence_ms, max_speech_s=max_speech_s)
+    SherpaVad(cfg)                       # проверка загрузки модели при старте, а не на первой сессии
+    return lambda: SherpaVad(cfg)
+
+
+WAKE_WORDS = ("вася", "васю", "васе", "васи", "васей", "вась", "васька", "васёк", "васек", "василий",
+              "васенька", "васян")
+
+
+def find_wake_word(text: str, words: tuple[str, ...] = WAKE_WORDS) -> bool:
+    """Есть ли в распознанной фразе обращение к Васе (текст ASR: строчные, без пунктуации)."""
+    import re
+    tokens = re.findall(r"[а-яё]+", text.lower())
+    return any(t in words for t in tokens)
+
+
+def only_wake_word(text: str, words: tuple[str, ...] = WAKE_WORDS) -> bool:
+    """Фраза — только обращение («вася», «эй вася»), без просьбы."""
+    import re
+    tokens = [t for t in re.findall(r"[а-яёa-z]+", text.lower()) if t not in ("эй", "слушай", "ну", "а")]
+    return bool(tokens) and all(t in words for t in tokens)

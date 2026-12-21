@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="400" viewBox="0 0 512 400">
+<defs>
+<linearGradient id="steel">
+<stop stop-color="#1d1339"/><stop offset=".05" stop-color="#fc9cbe"/><stop offset=".10" stop-color="#766694"/><stop offset=".18" stop-color="#444376"/><stop offset=".36" stop-color="#6c71a3"/><stop offset=".58" stop-color="#9da7d3"/><stop offset=".76" stop-color="#656b98"/><stop offset="1" stop-color="#1e1c46"/>
+</linearGradient>
+</defs>
+<path fill="url(#steel)" stroke="#080715" stroke-width="5" d="M147 279 Q201 275 299 290 L338 274 316 325 Q313 333 299 333 L143 311 Q131 308 147 279Z"/>
+<path fill="#151338" d="M300 331 L304 300 341 271 317 325Q312 336 300 331"/>
+<path fill="#f4d6f8" d="M141 307 L146 281 Q186 278 298 292 L294 294 Q217 283 153 283 L146 309Z"/>
+<path fill="#f5ecff" opacity=".8" d="M222 282 L258 286 257 290 212 284Z"/>
+<g stroke="#0a081c" stroke-width="3">
+<ellipse cx="309" cy="298" rx="20" ry="19" fill="url(#steel)"/>
+<ellipse cx="315" cy="298" rx="16" ry="19" fill="#685688"/>
+<ellipse cx="316" cy="298" rx="11" ry="14" fill="url(#steel)"/>
+</g>
+<path d="M306 288Q320 275 326 294 Q323 284 306 288" fill="#fff"/>
+</svg>

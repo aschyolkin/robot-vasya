@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Подавление эха для Васи: модуль echo-cancel (WebRTC) загружается В РАБОТАЮЩИЙ PipeWire пользователя
+# (до перезагрузки/перезапуска PipeWire; системные конфиги не меняются). Узлы: vasya_mic, vasya_speaker.
+# НЕ запускать отдельный `pipewire -c ...`: второй демон перехватывает сокет и ломает весь звук.
+set -euo pipefail
+if timeout 5 pw-cli ls Node 2>/dev/null | grep -q 'node.name = "vasya_mic"'; then
+    echo "эхоподавление уже загружено"; exit 0
+fi
+timeout 10 pw-cli load-module libpipewire-module-echo-cancel '{
+    library.name = aec/libspa-aec-webrtc
+    monitor.mode = false
+    audio.rate = 48000
+    audio.channels = 1
+    audio.position = [ MONO ]
+    capture.props = { node.name = "vasya_aec_capture" node.passive = true }
+    source.props = { node.name = "vasya_mic" node.description = "Vasya mic (no echo)" }
+    sink.props = { node.name = "vasya_speaker" node.description = "Vasya speaker" }
+    playback.props = { node.name = "vasya_aec_playback" node.passive = true }
+}' >/dev/null
+sleep 1
+echo "эхоподавление загружено"

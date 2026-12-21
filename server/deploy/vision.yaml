@@ -1,0 +1,35 @@
+services:
+  vision:
+    image: vasya-vision:@TAG@
+    pull_policy: never
+    restart: unless-stopped
+    env_file:
+      - /mnt/data/apps/vasya/vision/vision.env
+    environment:
+      VISION_SOURCE: "10.110.112.56"
+    volumes:
+      - /mnt/data/apps/vasya/vision/keys:/keys:ro
+      - /mnt/data/apps/vasya/vision/control:/control:ro
+      - /mnt/data/apps/vasya/vision/gallery:/data
+    ports:
+      - "10.110.111.2:30767:8003"
+    user: "3000:3000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1.5
+    mem_limit: 384m
+    pids_limit: 48
+    ulimits:
+      core: 0
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "2"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket,ssl; s=ssl.create_default_context(cafile='/keys/cert.pem').wrap_socket(socket.create_connection(('127.0.0.1',8003),3),server_hostname='10.110.111.2'); s.sendall(b'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n'); assert b' 200 ' in s.recv(128)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

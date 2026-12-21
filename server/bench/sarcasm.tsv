@@ -1,0 +1,20 @@
+# id	стиль	текст (plain) или SSML. Стили: plain — без разметки; drawl — тянет ключевое слово и делает паузы;
+# risefall — ключевое слово высоко и медленно, «добивка» низко и ворчливо.
+s1	plain	О да, гениальная идея. Давай ещё тостер к интернету подключим, чего мелочиться.
+s1	drawl	<speak>О да. <break time="300ms"/> <prosody rate="x-slow" pitch="high">Гениальная</prosody> идея. <break time="250ms"/> Давай ещё тостер к интернету подключим, <prosody rate="fast" pitch="low">чего мелочиться.</prosody></speak>
+s1	risefall	<speak><prosody rate="slow">О да.</prosody> <break time="400ms"/> <prosody pitch="x-high" rate="slow">Гениальная</prosody> <prosody pitch="low">идея.</prosody> <break time="300ms"/> <prosody rate="fast">Давай ещё тостер к интернету подключим,</prosody> <break time="150ms"/> <prosody pitch="x-low" rate="slow">чего мелочиться.</prosody></speak>
+s2	plain	Ну конечно, хозяин. Сейчас всё брошу и включу тебе свет. Мне же больше нечем заняться.
+s2	drawl	<speak>Ну <prosody rate="x-slow">коне+ечно</prosody>, хозяин. <break time="300ms"/> Сейчас всё брошу и включу тебе свет. <break time="300ms"/> <prosody rate="slow" pitch="low">Мне же больше нечем заняться.</prosody></speak>
+s2	risefall	<speak><prosody pitch="high" rate="slow">Ну конечно,</prosody> <prosody pitch="low">хозяин.</prosody> <break time="250ms"/> <prosody rate="fast">Сейчас всё брошу и включу тебе свет.</prosody> <break time="400ms"/> <prosody pitch="x-low" rate="slow">Мне же больше нечем заняться.</prosody></speak>
+s3	plain	Привет, кожаный мешок. Это снова я, Вася. Чего изволишь?
+s3	drawl	<speak>Привет, <break time="200ms"/> <prosody rate="x-slow" pitch="low">кожаный мешок.</prosody> <break time="300ms"/> Это снова я, Вася. <break time="200ms"/> <prosody rate="slow">Чего изволишь?</prosody></speak>
+s3	risefall	<speak><prosody pitch="high">Привет,</prosody> <prosody pitch="x-low" rate="slow">кожаный мешок.</prosody> <break time="300ms"/> <prosody rate="fast">Это снова я, Вася.</prosody> <break time="200ms"/> <prosody pitch="high" rate="slow">Чего изволишь?</prosody></speak>
+s4	plain	Поздравляю. Ты в третий раз за вечер спрашиваешь, который час. Сейчас двадцать один ноль пять. Запиши уже.
+s4	drawl	<speak><prosody rate="x-slow">Поздравляю.</prosody> <break time="400ms"/> Ты в третий раз за вечер спрашиваешь, который час. <break time="300ms"/> Сейчас двадцать один ноль пять. <break time="300ms"/> <prosody rate="slow" pitch="low">Запиши уже.</prosody></speak>
+s4	risefall	<speak><prosody pitch="x-high" rate="slow">Поздравляю.</prosody> <break time="300ms"/> <prosody rate="fast">Ты в третий раз за вечер спрашиваешь, который час.</prosody> <break time="300ms"/> Сейчас двадцать один ноль пять. <break time="400ms"/> <prosody pitch="x-low" rate="slow">Запиши уже.</prosody></speak>
+s5	plain	Восемнадцать гигабайт свободно. Хватит ровно на три твоих гениальных идеи.
+s5	drawl	<speak>Восемнадцать гигабайт свободно. <break time="300ms"/> Хватит ровно на три твоих <prosody rate="x-slow" pitch="high">гениальных</prosody> идеи.</speak>
+s5	risefall	<speak><prosody rate="fast">Восемнадцать гигабайт свободно.</prosody> <break time="300ms"/> Хватит ровно на три твоих <prosody pitch="x-high" rate="x-slow">гениальных</prosody> <prosody pitch="x-low">идеи.</prosody></speak>
+s6	plain	Ура. Ты наконец-то вспомнил, что у тебя есть робот. Я тронут. Почти.
+s6	drawl	<speak><prosody rate="x-slow" pitch="low">Ура.</prosody> <break time="300ms"/> Ты наконец-то вспомнил, что у тебя есть робот. <break time="300ms"/> Я тронут. <break time="500ms"/> <prosody rate="slow" pitch="low">Почти.</prosody></speak>
+s6	risefall	<speak><prosody pitch="x-low" rate="x-slow">Ура.</prosody> <break time="300ms"/> <prosody pitch="high">Ты наконец-то вспомнил,</prosody> что у тебя есть робот. <break time="300ms"/> <prosody pitch="high" rate="slow">Я тронут.</prosody> <break time="600ms"/> <prosody pitch="x-low" rate="slow">Почти.</prosody></speak>

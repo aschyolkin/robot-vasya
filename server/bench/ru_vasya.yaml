@@ -1,0 +1,66 @@
+# Небольшой опыт на CPU. Обучать в отдельном каталоге microwakeword-trainer.
+model_name: ru_vasya
+wake_word: "Вася"
+trained_languages: [ru]
+train_with_recordings: false
+target_phrases: ["Вася", "Вася!", "Вася?", "Вася.", "Эй, Вася", "Вася, привет"]
+training:
+  n_samples: 640
+  n_samples_val: 80
+voices:
+  primary:
+    base_url: https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/ru/ru_RU
+    models:
+      ru_RU-dmitri-medium: dmitri/medium
+      ru_RU-denis-medium: denis/medium
+      ru_RU-irina-medium: irina/medium
+      ru_RU-ruslan-medium: ruslan/medium
+negative_phrases:
+  - Витя
+  - Тася
+  - Вафа
+  - у вас
+  - у вас есть
+  - у вас сегодня
+  - вас я слышу
+  - связь
+  - Ваня
+  - Валя
+  - Васята
+  - Ася
+  - Мася
+  - Настя
+  - Костя
+  - Даша
+  - Маша
+  - Маруся
+  - Алиса
+  - ваза
+  - вас
+  - василёк
+  - восемь
+  - давай
+  - привет
+  - доброе утро
+  - включи свет
+  - расскажи сказку
+  - громче
+  - сколько времени
+  - погода на завтра
+  - сейчас
+  - тише
+  - выключи
+  - хорошо
+  - спасибо
+  - что случилось
+  - пожалуйста
+  - послушай
+  - здравствуйте
+microwakeword:
+  architecture: mixednet
+  mixconv_kernel_sizes: "[5], [7,11], [9,15], [13]"
+  spectrogram_length: 150
+  training_steps: 850
+  batch_size: 64
+  probability_cutoff: 0.9
+  sliding_window_size: 5

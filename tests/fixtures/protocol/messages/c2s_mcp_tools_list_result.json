@@ -1,0 +1,55 @@
+{
+  "session_id": "sess-0001",
+  "type": "mcp",
+  "payload": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "tools": [
+        {
+          "name": "self.get_device_status",
+          "description": "Текущее состояние робота: громкость, экран, сеть, состояние ассистента.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "self.audio_speaker.set_volume",
+          "description": "Установить громкость динамика (0–100). Если текущая неизвестна — сначала вызвать self.get_device_status.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "volume": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              }
+            },
+            "required": [
+              "volume"
+            ]
+          }
+        },
+        {
+          "name": "self.screen.set_brightness",
+          "description": "Установить яркость экрана (0–100).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "brightness": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              }
+            },
+            "required": [
+              "brightness"
+            ]
+          }
+        }
+      ],
+      "nextCursor": ""
+    }
+  }
+}

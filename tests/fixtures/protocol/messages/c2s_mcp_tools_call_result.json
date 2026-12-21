@@ -1,0 +1,17 @@
+{
+  "session_id": "sess-0001",
+  "type": "mcp",
+  "payload": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "true"
+        }
+      ],
+      "isError": false
+    }
+  }
+}

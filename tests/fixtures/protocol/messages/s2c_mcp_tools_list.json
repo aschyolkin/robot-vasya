@@ -1,0 +1,13 @@
+{
+  "session_id": "sess-0001",
+  "type": "mcp",
+  "payload": {
+    "jsonrpc": "2.0",
+    "method": "tools/list",
+    "params": {
+      "cursor": "",
+      "withUserTools": false
+    },
+    "id": 2
+  }
+}

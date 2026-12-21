@@ -1,0 +1,352 @@
+{
+ "size": 1000,
+ "view": 512,
+ "layers": {
+  "base": [
+   65,
+   11
+  ],
+  "neutral_eyes": [
+   292,
+   423
+  ],
+  "neutral_mouth": [
+   351,
+   621
+  ],
+  "happy_eyes": [
+   291,
+   441
+  ],
+  "happy_mouth": [
+   349,
+   611
+  ],
+  "laugh_eyes": [
+   290,
+   444
+  ],
+  "laugh_mouth": [
+   364,
+   610
+  ],
+  "sarcastic_eyes": [
+   287,
+   414
+  ],
+  "sarcastic_mouth": [
+   353,
+   617
+  ],
+  "smug_eyes": [
+   285,
+   383
+  ],
+  "smug_mouth": [
+   353,
+   617
+  ],
+  "thinking_eyes": [
+   288,
+   413
+  ],
+  "thinking_mouth": [
+   425,
+   662
+  ],
+  "thinking_extra": [
+   722,
+   585
+  ],
+  "curious_eyes": [
+   302,
+   412
+  ],
+  "curious_mouth": [
+   460,
+   626
+  ],
+  "curious_extra": [
+   735,
+   407
+  ],
+  "surprised_eyes": [
+   293,
+   403
+  ],
+  "surprised_mouth": [
+   436,
+   602
+  ],
+  "surprised_extra": [
+   277,
+   312
+  ],
+  "confused_eyes": [
+   279,
+   390
+  ],
+  "confused_mouth": [
+   362,
+   639
+  ],
+  "confused_extra": [
+   761,
+   297
+  ],
+  "insight_eyes": [
+   279,
+   380
+  ],
+  "insight_mouth": [
+   349,
+   611
+  ],
+  "insight_extra": [
+   724,
+   306
+  ],
+  "angry_eyes": [
+   270,
+   401
+  ],
+  "angry_mouth": [
+   351,
+   621
+  ],
+  "angry_extra": [
+   740,
+   398
+  ],
+  "irritated_eyes": [
+   285,
+   420
+  ],
+  "irritated_mouth": [
+   384,
+   666
+  ],
+  "irritated_extra": [
+   748,
+   398
+  ],
+  "disgust_eyes": [
+   285,
+   416
+  ],
+  "disgust_mouth": [
+   362,
+   639
+  ],
+  "disgust_extra": [
+   746,
+   611
+  ],
+  "sad_eyes": [
+   274,
+   401
+  ],
+  "sad_mouth": [
+   366,
+   640
+  ],
+  "sad_extra": [
+   729,
+   528
+  ],
+  "disappointed_eyes": [
+   283,
+   425
+  ],
+  "disappointed_mouth": [
+   366,
+   640
+  ],
+  "tired_eyes": [
+   287,
+   429
+  ],
+  "tired_mouth": [
+   460,
+   626
+  ],
+  "tired_extra": [
+   740,
+   361
+  ],
+  "bored_eyes": [
+   285,
+   432
+  ],
+  "bored_mouth": [
+   384,
+   666
+  ],
+  "sleep_eyes": [
+   291,
+   466
+  ],
+  "sleep_mouth": [
+   460,
+   626
+  ],
+  "sleep_extra": [
+   723,
+   266
+  ],
+  "alert_eyes": [
+   282,
+   389
+  ],
+  "alert_mouth": [
+   351,
+   621
+  ],
+  "alert_extra": [
+   747,
+   561
+  ],
+  "error_eyes": [
+   313,
+   426
+  ],
+  "error_mouth": [
+   361,
+   632
+  ],
+  "error_extra": [
+   185,
+   361
+  ],
+  "blink_eyes": [
+   294,
+   470
+  ],
+  "speak_1": [
+   351,
+   621
+  ],
+  "speak_2": [
+   351,
+   621
+  ],
+  "speak_3": [
+   351,
+   621
+  ],
+  "speak_4": [
+   351,
+   621
+  ]
+ },
+ "emotions": {
+  "neutral": {
+   "eyes": "neutral_eyes",
+   "mouth": "neutral_mouth"
+  },
+  "happy": {
+   "eyes": "happy_eyes",
+   "mouth": "happy_mouth"
+  },
+  "laugh": {
+   "eyes": "laugh_eyes",
+   "mouth": "laugh_mouth"
+  },
+  "sarcastic": {
+   "eyes": "sarcastic_eyes",
+   "mouth": "sarcastic_mouth"
+  },
+  "smug": {
+   "eyes": "smug_eyes",
+   "mouth": "smug_mouth"
+  },
+  "thinking": {
+   "eyes": "thinking_eyes",
+   "mouth": "thinking_mouth",
+   "extra": "thinking_extra"
+  },
+  "curious": {
+   "eyes": "curious_eyes",
+   "mouth": "curious_mouth",
+   "extra": "curious_extra"
+  },
+  "surprised": {
+   "eyes": "surprised_eyes",
+   "mouth": "surprised_mouth",
+   "extra": "surprised_extra"
+  },
+  "confused": {
+   "eyes": "confused_eyes",
+   "mouth": "confused_mouth",
+   "extra": "confused_extra"
+  },
+  "insight": {
+   "eyes": "insight_eyes",
+   "mouth": "insight_mouth",
+   "extra": "insight_extra"
+  },
+  "angry": {
+   "eyes": "angry_eyes",
+   "mouth": "angry_mouth",
+   "extra": "angry_extra"
+  },
+  "irritated": {
+   "eyes": "irritated_eyes",
+   "mouth": "irritated_mouth",
+   "extra": "irritated_extra"
+  },
+  "disgust": {
+   "eyes": "disgust_eyes",
+   "mouth": "disgust_mouth",
+   "extra": "disgust_extra"
+  },
+  "sad": {
+   "eyes": "sad_eyes",
+   "mouth": "sad_mouth",
+   "extra": "sad_extra"
+  },
+  "disappointed": {
+   "eyes": "disappointed_eyes",
+   "mouth": "disappointed_mouth"
+  },
+  "tired": {
+   "eyes": "tired_eyes",
+   "mouth": "tired_mouth",
+   "extra": "tired_extra"
+  },
+  "bored": {
+   "eyes": "bored_eyes",
+   "mouth": "bored_mouth"
+  },
+  "sleep": {
+   "eyes": "sleep_eyes",
+   "mouth": "sleep_mouth",
+   "extra": "sleep_extra"
+  },
+  "alert": {
+   "eyes": "alert_eyes",
+   "mouth": "alert_mouth",
+   "extra": "alert_extra"
+  },
+  "error": {
+   "eyes": "error_eyes",
+   "mouth": "error_mouth",
+   "extra": "error_extra"
+  }
+ },
+ "antenna": [
+  500,
+  68
+ ],
+ "eyes_center": [
+  500,
+  480
+ ],
+ "speak": [
+  "neutral_mouth",
+  "speak_1",
+  "speak_2",
+  "speak_3",
+  "speak_4"
+ ]
+}

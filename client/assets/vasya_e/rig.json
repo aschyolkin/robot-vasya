@@ -1,0 +1,16 @@
+{
+  "size": [1280, 720],
+  "neutral": {"body":[640,467],"head_offset":[0,-150],"scale":1.52,"shoulder":[233,113]},
+  "links": {"neck":"body","antenna":"head","eyes":"head","brows":"eyes","mouth":"head","shoulder":"body","elbow":"shoulder","wrist":"elbow"},
+  "atlas": "parts.png",
+  "parts": {
+    "body": {"rect": [32,45,700,440], "pivot": [350,0], "parent": "root"},
+    "listen": {"rect": [944,0,420,512], "pivot": [226,464], "parent": "wrist", "flip": true},
+    "right_hand": {"rect": [944,0,420,512], "pivot": [192,464], "parent": "wrist"},
+    "think": {"rect": [194,518,431,506], "pivot": [128,442], "parent": "wrist", "tip": [362,40]},
+    "shrug": {"rect": [800,545,660,465], "pivot": [528,337], "parent": "wrist"}
+  },
+  "head": {"file": "head.png", "parent": "neck", "pivot": [252,200], "bounds": [95,0,324,390], "tilt": [-19,19]},
+  "jaw": {"file": "jaw.png", "parent": "head", "max_travel": 40},
+  "order": ["lounge","arms","body","neck","antenna","head","jaw","mouth","eyes","brows","wrists"]
+}

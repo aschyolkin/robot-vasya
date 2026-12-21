@@ -1,0 +1,6 @@
+{
+  "session_id": "sess-0001",
+  "type": "notify",
+  "audio_url": "http://example.invalid/a.ogg",
+  "subtitles": []
+}

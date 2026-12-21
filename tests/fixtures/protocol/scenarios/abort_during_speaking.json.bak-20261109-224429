@@ -1,0 +1,129 @@
+{
+  "name": "abort_during_speaking",
+  "description": "Пользователь прерывает ответ; запоздавшие tts от сервера игнорируются",
+  "initial_state": "CONNECTING",
+  "mode": "manual",
+  "steps": [
+    {
+      "client": {
+        "type": "hello",
+        "version": 1,
+        "features": {
+          "mcp": true,
+          "aec": false
+        },
+        "transport": "websocket",
+        "audio_params": {
+          "format": "opus",
+          "sample_rate": 16000,
+          "channels": 1,
+          "frame_duration": 60
+        }
+      },
+      "state": "CONNECTING"
+    },
+    {
+      "delay": 0.2,
+      "server": {
+        "type": "hello",
+        "transport": "websocket",
+        "session_id": "sess-0001",
+        "audio_params": {
+          "format": "opus",
+          "sample_rate": 24000,
+          "channels": 1,
+          "frame_duration": 60
+        }
+      },
+      "state": "IDLE"
+    },
+    {
+      "delay": 1.0,
+      "client": {
+        "session_id": "sess-0001",
+        "type": "listen",
+        "state": "start",
+        "mode": "manual"
+      },
+      "state": "LISTENING"
+    },
+    {
+      "audio": {
+        "from": "client",
+        "frames": 40
+      }
+    },
+    {
+      "client": {
+        "session_id": "sess-0001",
+        "type": "listen",
+        "state": "stop"
+      },
+      "state": "THINKING"
+    },
+    {
+      "delay": 0.8,
+      "server": {
+        "session_id": "sess-0001",
+        "type": "stt",
+        "text": "Вася, какая сегодня погода?"
+      },
+      "state": "THINKING"
+    },
+    {
+      "delay": 0.6,
+      "server": {
+        "session_id": "sess-0001",
+        "type": "llm",
+        "emotion": "happy"
+      }
+    },
+    {
+      "delay": 0.2,
+      "server": {
+        "session_id": "sess-0001",
+        "type": "tts",
+        "state": "start"
+      },
+      "state": "SPEAKING"
+    },
+    {
+      "server": {
+        "session_id": "sess-0001",
+        "type": "tts",
+        "state": "sentence_start",
+        "text": "Сегодня солнечно, плюс двенадцать."
+      }
+    },
+    {
+      "audio": {
+        "from": "server",
+        "frames": 30
+      }
+    },
+    {
+      "delay": 0.5,
+      "client": {
+        "session_id": "sess-0001",
+        "type": "abort",
+        "reason": "user_cancel"
+      },
+      "state": "IDLE"
+    },
+    {
+      "audio": {
+        "from": "server",
+        "frames": 3
+      },
+      "note": "запоздавшее аудио — клиент не играет вне SPEAKING"
+    },
+    {
+      "server": {
+        "session_id": "sess-0001",
+        "type": "tts",
+        "state": "stop"
+      },
+      "state": "IDLE"
+    }
+  ]
+}

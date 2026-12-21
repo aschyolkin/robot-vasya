@@ -1,0 +1,29 @@
+# TTS-сервис «Васи» (ТЗ server/03): Silero + rubberband или GigaEdge VITS (CPU). Контекст — корень проекта:
+#   docker build -f server/deploy/Dockerfile.tts -t vasya-tts:<версия> .
+# Модель не в образе: том /models (server/deploy/deploy.sh кладёт её в /mnt/data/apps/vasya/models).
+FROM python:3.12.15-slim-trixie
+
+# rubberband-cli — сдвиг высоты голоса (+5 полутонов, тембр сдвигается)
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends rubberband-cli \
+    && rm -rf /var/lib/apt/lists/*
+
+# torch только CPU (без CUDA); версии проверены бенчмарком server/bench (2026-11-10)
+RUN pip install --no-cache-dir torch==2.14.1 numpy==2.5.4 --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir fastapi==0.162.2 uvicorn==0.54.0 pydantic==2.14.3
+
+RUN pip install --no-cache-dir onnxruntime==1.32.0 num2words==0.5.14
+RUN pip install --no-cache-dir ruaccent==1.6.0 razdel==0.5.0 transformers==4.57.3 huggingface-hub==0.36.0
+
+WORKDIR /app
+COPY server/__init__.py /app/server/__init__.py
+COPY server/services/__init__.py server/services/text_norm.py /app/server/services/
+COPY server/tts_service/ /app/server/tts_service/
+RUN python -m compileall -q /app
+
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
+USER 3000:3000
+EXPOSE 8001
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready', timeout=3)"]
+CMD ["python", "-m", "server.tts_service.app", "--host", "0.0.0.0", "--port", "8001"]

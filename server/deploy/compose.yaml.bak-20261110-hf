@@ -1,0 +1,155 @@
+# Приложение TrueNAS «vasya» (Apps → Custom App, YAML) — сервер «Васи», ТЗ server/08.
+# Устроено как остальные свои приложения NAS (aiarr): образ собран на месте, порт только на LAN-адресе
+# NAS, непривилегированный пользователь, корень только для чтения, лимиты.
+# Ставит/обновляет server/deploy/deploy.sh (подставляет тег образа вместо @TAG@).
+#
+# Секреты — не здесь (конфиг приложения виден в UI/API TrueNAS), а в файле
+# /mnt/data/apps/vasya/secrets/vasya.env (root 0600): VASYA_AUTH_TOKEN, DEEPSEEK_API_KEY, VASYA_DB_DSN.
+#
+# БД (server/09) — каталожное приложение TrueNAS «vasya-db» (postgres 18, порт не публикуется):
+# api подключается к его сети ix-vasya-db_default. vasya-db должно быть запущено раньше vasya.
+# n8n (server/07) — каталожное приложение n8n: api в его сети ix-internal-n8n-n8n-net (тоже раньше vasya).
+services:
+  api:
+    image: vasya-server:@TAG@
+    restart: unless-stopped
+    env_file:
+      - /mnt/data/apps/vasya/secrets/vasya.env
+    environment:
+      TZ: Europe/Moscow
+      VASYA_TIMEZONE: Europe/Moscow
+      # ASR: sherpa-onnx + GigaAM v2 в контейнере asr (ниже); временно, до бенчмарка server/02
+      VASYA_ASR_PROVIDER: sherpa
+      VASYA_ASR_URL: http://asr:8002
+      # LLM: DeepSeek (ключ — в secrets/vasya.env), без рассуждений ради задержки (~1–1,7 с)
+      VASYA_LLM_PROVIDER: deepseek
+      DEEPSEEK_BASE_URL: https://api.deepseek.com
+      DEEPSEEK_MODEL: deepseek-flash
+      VASYA_LLM_EFFORT: none
+      VASYA_LLM_MAX_TOKENS: "600"
+      VASYA_LLM_HISTORY_TURNS: "5"
+      # история и память (server/09). В коде по умолчанию выключены; включены по решению пользователя
+      # 2026-11-10: транскрипты (секреты вымарываются) хранятся 7 дней, память — только по просьбе и «да».
+      VASYA_HISTORY_ENABLED: "true"
+      VASYA_HISTORY_RETENTION_DAYS: "7"
+      VASYA_MEMORY_ENABLED: "true"
+      VASYA_AUDIT_RETENTION_DAYS: "30"
+      # n8n (server/07): каталожное приложение n8n, флоу Васи vasya-* (n8n/deploy.sh); токен — в секретах.
+      # Погода: место задаёт пользователь (VASYA_WEATHER_LATITUDE/LONGITUDE/PLACE); не задано — инструмента нет.
+      VASYA_N8N_URL: http://ix-n8n-n8n-1:30109
+      VASYA_WEATHER_LATITUDE: "54.1931"
+      VASYA_WEATHER_LONGITUDE: "37.6177"
+      VASYA_WEATHER_PLACE: Тула
+      # TTS: Silero в отдельном контейнере tts (ниже), только внутренняя сеть compose
+      VASYA_TTS_PROVIDER: silero
+      VASYA_TTS_URL: http://tts:8001
+    networks:
+      - default
+      - vasya-db
+      - n8n
+    ports:
+      # WebSocket приставки: ws://10.110.111.2:30766/xiaozhi/v1/ (только LAN, в интернет не пробрасывать)
+      - "10.110.111.2:30766:8000"
+    user: "3000:3000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: 2
+    mem_limit: 512m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  # TTS-сервис (ТЗ server/03): Silero v5_6_ru, голос eugene + SSML low + rubberband +5 полутонов.
+  # Портов наружу нет — к нему ходит только api. Модель — /mnt/data/apps/vasya/models (кладёт deploy.sh).
+  tts:
+    image: vasya-tts:@TAG@
+    restart: unless-stopped
+    environment:
+      TZ: Europe/Moscow
+      VASYA_TTS_MODEL: /models/silero/v5_6_ru.pt
+      VASYA_TTS_SPEAKER: eugene
+      VASYA_TTS_SSML_PITCH: low
+      VASYA_TTS_SEMITONES: "5"
+      VASYA_TTS_FORMANT: shifted
+      VASYA_TTS_THREADS: "4"
+    volumes:
+      - /mnt/data/apps/vasya/models:/models:ro
+    user: "3000:3000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: 4
+    mem_limit: 1536m
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+  # ASR-сервис (ТЗ server/02): sherpa-onnx + GigaAM v2 RNNT int8 (CPU, ~0,6 ГБ RAM). Портов наружу нет.
+  # Модель — /mnt/data/apps/vasya/models/gigaam (кладёт deploy.sh). Аудио не сохраняет, текст не логирует.
+  asr:
+    image: vasya-asr:@TAG@
+    restart: unless-stopped
+    environment:
+      TZ: Europe/Moscow
+      VASYA_ASR_MODEL_DIR: /models/gigaam/sherpa-onnx-nemo-transducer-giga-am-v2-russian-2025-04-19
+      VASYA_ASR_THREADS: "4"
+      VASYA_ASR_MAX_AUDIO_S: "30"
+    volumes:
+      - /mnt/data/apps/vasya/models:/models:ro
+    user: "3000:3000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: 4
+    mem_limit: 1024m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health/ready', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+networks:
+  vasya-db:
+    external: true
+    name: ix-vasya-db_default
+  n8n:
+    external: true
+    name: ix-internal-n8n-n8n-net

@@ -1,0 +1,12 @@
+{
+  "session_id": "sess-0001",
+  "type": "mcp",
+  "payload": {
+    "jsonrpc": "2.0",
+    "method": "notifications/state_changed",
+    "params": {
+      "newState": "idle",
+      "oldState": "speaking"
+    }
+  }
+}

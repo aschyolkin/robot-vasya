@@ -1,0 +1,120 @@
+"""Робот «Бендер». Клиент S905: лицо + адаптер + тестовые режимы (demo, stress, replay)."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import signal
+import sys
+import threading
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from face.adapter import FaceAdapter  # noqa: E402
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Робот Бендер — лицо (этап 1)")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--demo", action="store_true", help="сценарий состояний/эмоций/рта/субтитров")
+    mode.add_argument("--stress", action="store_true", help="поток случайных команд из другого потока")
+    mode.add_argument("--replay", nargs="*", metavar="SCENARIO",
+                      help="проиграть сценарии протокола (файлы/каталоги; без аргументов — все "
+                           "из tests/fixtures/protocol/scenarios)")
+    p.add_argument("--speed", type=float, default=1.0, help="ускорение пауз для --replay")
+    p.add_argument("--once", action="store_true", help="--demo/--replay один раз, затем выход")
+    p.add_argument("--rate", type=int, default=1000, help="команд в секунду для --stress")
+    p.add_argument("--windowed", action="store_true", help="окно вместо полного экрана")
+    p.add_argument("--size", default="1280x720", help="размер окна, напр. 1280x720")
+    p.add_argument("--fps", type=int, default=30)
+    p.add_argument("--display", choices=("auto", "kms", "sdl"), default="auto",
+                   help="вывод: kms — напрямую через DRM (приставка), sdl — окно/SDL; auto — сам")
+    p.add_argument("--stats", type=float, default=5.0, help="интервал лога FPS/RSS, с (0 — выкл.)")
+    p.add_argument("--frames", type=int, default=0, help="остановиться после N кадров (0 — нет)")
+    p.add_argument("--no-status", action="store_true", help="без статусной строки сверху")
+    p.add_argument("--log-level", default="INFO")
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    logging.basicConfig(level=args.log_level.upper(),
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        width, height = (int(v) for v in args.size.lower().split("x", 1))
+    except ValueError:
+        logging.error("Неверный --size: %s", args.size)
+        return 2
+
+    from face.demo import run_demo, run_stress, start_thread
+    from face.runner import FaceRunner
+    if args.speed <= 0:
+        logging.error("--speed должен быть > 0")
+        return 2
+    if args.replay is not None:
+        from face.replay import collect
+        from protocol import scenario
+        try:
+            files = collect(args.replay)
+            for f in files:
+                scenario.load(f)
+        except (OSError, ValueError) as exc:
+            logging.error("Сценарий не загружен: %s", exc)
+            return 2
+        if not files:
+            logging.error("Сценарии не найдены: %s", args.replay)
+            return 2
+
+    adapter = FaceAdapter()
+
+    def on_signal(signum, _frame):
+        logging.info("Сигнал %s, завершаемся", signal.Signals(signum).name)
+        adapter.close()
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+
+    stop = threading.Event()
+    worker = None
+    def then_close(target, *a):
+        def run() -> None:
+            try:
+                target(adapter, stop, *a)
+            finally:
+                if args.once:
+                    adapter.close()
+        return start_thread(run)
+
+    if args.demo:
+        worker = then_close(run_demo, not args.once)
+    elif args.replay is not None:
+        from face.replay import run_replay
+        worker = then_close(run_replay, args.replay, args.speed, not args.once)
+    elif args.stress:
+        worker = start_thread(run_stress, adapter, stop, args.rate)
+
+    status = monitor = None
+    if not args.no_status:
+        from statusbar import StatusModel, SystemMonitor
+        status = StatusModel()
+        monitor = SystemMonitor(status)
+        monitor.start()
+
+    runner = FaceRunner(adapter, fps=args.fps, windowed=args.windowed, size=(width, height),
+                        stats_interval=args.stats, max_frames=args.frames or None,
+                        display=args.display, status=status,
+                        server_tracking=args.replay is not None)
+    try:
+        runner.run()
+    finally:
+        stop.set()
+        if worker:
+            worker.join(timeout=2)
+        if monitor:
+            monitor.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

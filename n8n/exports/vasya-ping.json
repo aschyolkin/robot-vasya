@@ -1,0 +1,95 @@
+{
+  "id": "vasyaPingFlow001",
+  "name": "Vasya — ping (проверка контракта)",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vasya-ping",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "9b0e2f4c-7a51-4d3e-9c1a-0f1a2b3c4d01-webhook",
+      "name": "Webhook",
+      "webhookId": "9b0e2f4c-7a51-4d3e-9c1a-0f1a2b3c4d01",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "VasyaWebhookAuth",
+          "name": "Vasya — webhook token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $input.first().json.body;\nconst body = (req && typeof req === 'object' && !Array.isArray(req)) ? req : {};\nconst rid = (typeof body.request_id === 'string' && /^[A-Za-z0-9._:\\/-]{1,64}$/.test(body.request_id))\n  ? body.request_id : '';\nfunction fail(status, code, message) {\n  return [{ json: { valid: false, status,\n    response: { request_id: rid, ok: false, data: null, error: { code, message } } } }];\n}\nfunction argsOf(allowed) {\n  const a = body.arguments;\n  if (a === undefined || a === null) return {};\n  if (typeof a !== 'object' || Array.isArray(a)) return null;\n  for (const k of Object.keys(a)) if (!allowed.includes(k)) return null;\n  return a;\n}\nif (!rid) return fail(400, 'invalid_request', 'Нет корректного request_id');\n\nif (body.tool !== 'ping') return fail(400, 'invalid_tool', 'Неизвестный инструмент');\nif (argsOf([]) === null) return fail(400, 'invalid_arguments', 'Параметры действия некорректны');\nreturn [{ json: { valid: true, status: 200,\n  response: { request_id: rid, ok: true, data: { pong: true, time: new Date().toISOString() }, error: null } } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "Проверка-и-ответ-id",
+      "name": "Проверка и ответ"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.response }}",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        440,
+        0
+      ],
+      "id": "respond-id",
+      "name": "Ответ"
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Проверка и ответ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Проверка и ответ": {
+      "main": [
+        [
+          {
+            "node": "Ответ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "vasya": true
+  }
+}

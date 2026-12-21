@@ -1,0 +1,12 @@
+{
+  "session_id": "sess-0001",
+  "type": "tts",
+  "state": "sentence_start",
+  "text": "Сейчас проверю.",
+  "direction": {
+    "id": 1,
+    "emotion": "thinking",
+    "gesture": "chin",
+    "intensity": 0.65
+  }
+}

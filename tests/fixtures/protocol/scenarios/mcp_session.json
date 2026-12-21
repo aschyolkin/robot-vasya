@@ -1,0 +1,213 @@
+{
+  "name": "mcp_session",
+  "description": "Сервер инициализирует MCP, получает список инструментов, меняет громкость, зовёт запрещённый инструмент",
+  "initial_state": "CONNECTING",
+  "mode": "manual",
+  "steps": [
+    {
+      "client": {
+        "type": "hello",
+        "version": 1,
+        "features": {
+          "mcp": true,
+          "aec": false
+        },
+        "transport": "websocket",
+        "audio_params": {
+          "format": "opus",
+          "sample_rate": 16000,
+          "channels": 1,
+          "frame_duration": 60
+        }
+      },
+      "state": "CONNECTING"
+    },
+    {
+      "delay": 0.2,
+      "server": {
+        "type": "hello",
+        "transport": "websocket",
+        "session_id": "sess-0001",
+        "audio_params": {
+          "format": "opus",
+          "sample_rate": 24000,
+          "channels": 1,
+          "frame_duration": 60
+        }
+      },
+      "state": "IDLE"
+    },
+    {
+      "server": {
+        "session_id": "sess-0001",
+        "type": "mcp",
+        "payload": {
+          "jsonrpc": "2.0",
+          "method": "initialize",
+          "params": {
+            "capabilities": {}
+          },
+          "id": 1
+        }
+      }
+    },
+    {
+      "client": {
+        "session_id": "sess-0001",
+        "type": "mcp",
+        "payload": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {
+              "tools": {}
+            },
+            "serverInfo": {
+              "name": "vasya-s905",
+              "version": "0.1"
+            }
+          }
+        }
+      }
+    },
+    {
+      "server": {
+        "session_id": "sess-0001",
+        "type": "mcp",
+        "payload": {
+          "jsonrpc": "2.0",
+          "method": "tools/list",
+          "params": {
+            "cursor": "",
+            "withUserTools": false
+          },
+          "id": 2
+        }
+      }
+    },
+    {
+      "client": {
+        "session_id": "sess-0001",
+        "type": "mcp",
+        "payload": {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "result": {
+            "tools": [
+              {
+                "name": "self.get_device_status",
+                "description": "Текущее состояние робота: громкость, экран, сеть, состояние ассистента.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {}
+                }
+              },
+              {
+                "name": "self.audio_speaker.set_volume",
+                "description": "Установить громкость динамика (0–100). Если текущая неизвестна — сначала вызвать self.get_device_status.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "volume": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100
+                    }
+                  },
+                  "required": [
+                    "volume"
+                  ]
+                }
+              },
+              {
+                "name": "self.screen.set_brightness",
+                "description": "Установить яркость экрана (0–100).",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "brightness": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100
+                    }
+                  },
+                  "required": [
+                    "brightness"
+                  ]
+                }
+              }
+            ],
+            "nextCursor": ""
+          }
+        }
+      }
+    },
+    {
+      "server": {
+        "session_id": "sess-0001",
+        "type": "mcp",
+        "payload": {
+          "jsonrpc": "2.0",
+          "method": "tools/call",
+          "params": {
+            "name": "self.audio_speaker.set_volume",
+            "arguments": {
+              "volume": 40
+            }
+          },
+          "id": 3
+        }
+      }
+    },
+    {
+      "client": {
+        "session_id": "sess-0001",
+        "type": "mcp",
+        "payload": {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "true"
+              }
+            ],
+            "isError": false
+          }
+        }
+      }
+    },
+    {
+      "server": {
+        "session_id": "sess-0001",
+        "type": "mcp",
+        "payload": {
+          "jsonrpc": "2.0",
+          "method": "tools/call",
+          "params": {
+            "name": "self.reboot",
+            "arguments": {}
+          },
+          "id": 4
+        }
+      }
+    },
+    {
+      "client": {
+        "session_id": "sess-0001",
+        "type": "mcp",
+        "payload": {
+          "jsonrpc": "2.0",
+          "id": 4,
+          "error": {
+            "code": -32602,
+            "message": "Unknown tool: self.reboot"
+          }
+        }
+      },
+      "state": "IDLE"
+    }
+  ]
+}
